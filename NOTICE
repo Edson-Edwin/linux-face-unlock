@@ -1,0 +1,6 @@
+FaceLock project source is provided under the Boost Software License 1.0 except where a component carries its own license.
+
+The network definition in native/engine.cpp is adapted from tools/python/src/face_recognition.cpp in dlib, Copyright (C) 2017 Davis E. King.
+The build exports dlib's built-in frontal face detector from image_processing/frontal_face_detector.h, Copyright (C) 2013 Davis E. King.
+See LICENSE and the pinned vendor/dlib source tree for dlib notices. Cargo dependencies, OpenCV and system libraries retain their upstream licenses.
+FaceLock interoperates with Howdy. Third-party recognition weights and user enrollment templates are supplied by the local installation.

@@ -1,0 +1,12 @@
+/dist/
+/native/build/
+/controller/target/
+/controller/validation.json
+/controller/numpy-policy-validation.json
+/parity-*.json
+__pycache__/
+*.pyc
+*.dat
+*.ini
+*.core
+.env
