@@ -1,0 +1,175 @@
+#!/usr/bin/python3 -I
+"""Configure FaceLock, check compatibility, enroll, or try one recognition."""
+import argparse
+import configparser
+import json
+import os
+import platform
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+BUNDLE = Path('/usr/local/libexec/facelock')
+RECOGNIZER = BUNDLE / 'recognize'
+DEFAULTS = {
+    'config': '/etc/facelock/config.ini',
+    'models': '/var/lib/facelock/models',
+    'weights': '/usr/local/share/facelock/weights',
+}
+SYSTEM_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+RESULTS = {0: 'Face recognized.', 10: 'No usable enrollment. Run facelock enroll.',
+           11: 'Recognition timed out.', 13: 'No usable illuminated frame.',
+           14: 'Recognition unavailable. Run facelock doctor.'}
+
+
+def login_user():
+    uid = os.getuid()
+    if uid == 0:
+        supplied = os.environ.get('SUDO_UID', '')
+        if not supplied.isascii() or not supplied.isdecimal() or int(supplied) == 0:
+            raise ValueError('Run this command from your normal user account.')
+        uid = int(supplied)
+    account = pwd.getpwuid(uid)
+    if not re.fullmatch(r'[A-Za-z0-9_.][A-Za-z0-9_.-]{0,255}', account.pw_name) or account.pw_name in ('.', '..'):
+        raise ValueError('This account name is unsupported.')
+    if os.getuid() == 0 and account.pw_name != os.environ.get('SUDO_USER'):
+        raise ValueError('Unable to verify the invoking sudo user.')
+    return account.pw_name
+
+
+def system_program(name):
+    # Privileged helpers are always resolved through administrator-owned locations.
+    return shutil.which(name, path=SYSTEM_PATH)
+
+
+def installed_paths():
+    metadata = BUNDLE / 'paths.json'
+    if not metadata.exists():
+        return 'standalone', DEFAULTS.copy()
+    loaded = json.loads(metadata.read_text())
+    if not isinstance(loaded, dict) or loaded.get('mode') not in ('standalone', 'howdy'):
+        raise ValueError('Invalid installed build mode.')
+    for key in DEFAULTS:
+        if not isinstance(loaded.get(key), str) or not Path(loaded[key]).is_absolute():
+            raise ValueError('Invalid installed build path metadata.')
+    return loaded['mode'], {key: loaded[key] for key in DEFAULTS}
+
+
+def administrator_command(command):
+    if os.geteuid() != 0:
+        command = ['/usr/bin/sudo', '--', *command]
+    os.execv(command[0], command)
+
+
+def doctor(args):
+    findings = []
+
+    def check(title, ok, detail=''):
+        findings.append(bool(ok))
+        print(f'{"OK" if ok else "CHECK"}  {title}' + (f' — {detail}' if detail else ''))
+
+    cpuinfo = Path('/proc/cpuinfo')
+    avx = cpuinfo.is_file() and re.search(r'^flags\s*:.*\bavx\b', cpuinfo.read_text(), re.M)
+    check('Linux execution environment', platform.system() == 'Linux',
+          f'{platform.machine()}, AVX {"available" if avx else "unavailable"}')
+    mode, defaults = installed_paths()
+    print(f'Build mode: {mode}')
+    config, models, weights = [Path(getattr(args, key) or defaults[key]) for key in DEFAULTS]
+    settings = configparser.ConfigParser(interpolation=None)
+    camera = None
+    try:
+        with config.open() as stream:
+            settings.read_file(stream)
+        camera = Path(settings.get('video', 'device_path'))
+        check('Configuration and video.device_path', camera.is_absolute() and
+              str(camera).startswith('/dev/'))
+    except (OSError, configparser.Error):
+        check('Readable configuration with video.device_path', False,
+              'Check your build paths and configuration.')
+    if camera and str(camera).startswith('/dev/') and camera.is_char_device():
+        tool = system_program('v4l2-ctl')
+        if tool:
+            result = subprocess.run([tool, '--device', str(camera), '--list-formats-ext'],
+                                    capture_output=True, timeout=5)
+            check('Camera advertises GREY capture', result.returncode == 0 and
+                  b"'GREY'" in result.stdout, 'Queries device formats without capturing frames.')
+        else:
+            check('Camera format check', False, 'Install v4l-utils to query GREY support.')
+    else:
+        check('Configured camera device', False)
+    if mode == 'howdy':
+        check('Howdy enrollment tool', system_program('howdy'))
+    else:
+        check('FaceLock enrollment helper', (BUNDLE / 'enroll.py').is_file())
+        check('Native enrollment library', (BUNDLE / 'libfacefast_native.so').is_file())
+    for name in ('shape_predictor_5_face_landmarks.dat', 'dlib_face_recognition_resnet_model_v1.dat'):
+        check(name, (weights / name).is_file() and os.access(weights / name, os.R_OK))
+    try:
+        enrollment = models / (login_user() + '.dat')
+        check('Enrollment readable by this account', enrollment.is_file() and os.access(enrollment, os.R_OK))
+    except (KeyError, ValueError, OSError):
+        check('Current user enrollment', False, 'Run from the enrolled account.')
+    check('Installed frontal face detector', (BUNDLE / 'frontal_face_detector.dat').is_file())
+    # The argument guard exits before opening config, enrollment or camera.
+    can_load = RECOGNIZER.is_file() and os.access(RECOGNIZER, os.X_OK)
+    if can_load:
+        can_load = subprocess.run([str(RECOGNIZER)], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=5).returncode == 14
+    check('Installed recognizer and runtime libraries', can_load)
+    return 0 if all(findings) else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, epilog=
+        'Setup and supported cameras: https://github.com/Edson-Edwin/facelock#get-started')
+    commands = parser.add_subparsers(dest='command', required=True)
+    check = commands.add_parser('doctor', help='Check hardware, paths and installed dependencies.')
+    for key, option in [('config', '--config'), ('models', '--models-dir'), ('weights', '--dlib-dir')]:
+        check.add_argument(option, dest=key, help='Override this path for diagnostics only.')
+    setup = commands.add_parser('setup', help='Configure standalone FaceLock. See setup --help.')
+    setup.add_argument('options', nargs=argparse.REMAINDER, help='Options for the installed setup helper.')
+    commands.add_parser('enroll', help='Enroll your account using the installed build mode.')
+    commands.add_parser('enroll-howdy', help='Enroll with Howdy on a Howdy-mode installation.')
+    commands.add_parser('try', help='Try the installed recognizer once with your camera.')
+    if sys.argv[1:2] == ['setup']:
+        mode, _ = installed_paths()
+        if mode != 'standalone':
+            raise ValueError('Use Howdy configuration for a Howdy-mode build.')
+        helper = BUNDLE / 'setup.py'
+        if not helper.is_file():
+            raise ValueError('Install the standalone FaceLock bundle before running setup.')
+        command = ['/usr/bin/python3', '-I', str(helper), *sys.argv[2:]]
+        if '--help' in sys.argv[2:] or '-h' in sys.argv[2:]:
+            os.execv(command[0], command)
+        administrator_command(command)
+    args = parser.parse_args()
+    if args.command == 'doctor':
+        return doctor(args)
+    user = login_user()
+    if args.command in ('enroll', 'enroll-howdy'):
+        mode, _ = installed_paths()
+        if mode == 'standalone':
+            if args.command == 'enroll-howdy':
+                raise ValueError('This installation uses FaceLock enrollment. Run facelock enroll.')
+            helper = BUNDLE / 'enroll.py'
+            if not helper.is_file():
+                raise ValueError('Install the standalone FaceLock bundle before enrollment.')
+            administrator_command(['/usr/bin/python3', '-I', str(helper), user])
+        howdy = system_program('howdy')
+        if not howdy:
+            raise ValueError('Install and configure Howdy first, then run facelock enroll.')
+        administrator_command([howdy, '-U', user, 'add'])
+    result = subprocess.run([str(RECOGNIZER), user, str(os.getpid())], timeout=80)
+    print(RESULTS.get(result.returncode, 'Recognition did not complete.'))
+    return result.returncode if result.returncode >= 0 else 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, KeyError, ValueError, subprocess.TimeoutExpired) as error:
+        print(f'FaceLock: {error}', file=sys.stderr)
+        sys.exit(1)
