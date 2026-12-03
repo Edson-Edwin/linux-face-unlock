@@ -1,0 +1,3 @@
+#%PAM-1.0
+auth   requisite  /usr/local/libexec/facelock/pam_facelock.so
+account include   password-auth
