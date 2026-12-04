@@ -26,8 +26,13 @@ case "$distro" in
         ;;
     arch)
         pacman -Syu --needed --noconfirm \
-            base-devel cmake pkgconf ca-certificates python opencv linux-api-headers pam \
-            libarchive zstd
+            base-devel cmake pkgconf ca-certificates python linux-api-headers pam \
+            libarchive zstd git ninja patchelf zlib
+        export FACELOCK_OPENCV_PREFIX=/opt/facelock-opencv4
+        packaging/arch-opencv.sh "$FACELOCK_OPENCV_PREFIX"
+        export CMAKE_PREFIX_PATH="$FACELOCK_OPENCV_PREFIX"
+        export RUSTFLAGS="-L native=$FACELOCK_OPENCV_PREFIX/lib"
+        export LD_LIBRARY_PATH="$FACELOCK_OPENCV_PREFIX/lib"
         ;;
     *) echo "Unknown build distribution: $distro" >&2; exit 2 ;;
 esac

@@ -121,14 +121,22 @@ SPEC
     install -m0644 "$work"/rpm/RPMS/x86_64/facelock-*.rpm "$release/facelock-fedora-$series-x86_64.rpm"
     ;;
 arch)
-    # Query the installed split package owners and bound the OpenCV minor ABI.
-    # A rolling-release library upgrade can otherwise leave an unusable worker.
-    ldd "$bundle/recognize" > "$work/linked"
-    mapfile -t opencv_libs < <(awk '$1 ~ /^libopencv_/ && $2 == "=>" {print $3}' "$work/linked")
-    (( ${#opencv_libs[@]} >= 2 ))
-    opencv_ver=$(pkg-config --modversion opencv4)
-    IFS=. read -r major minor patch <<< "$opencv_ver"
-    [[ $major =~ ^[0-9]+$ && $minor =~ ^[0-9]+$ ]]
+    # Arch ships OpenCV 5. Embed the pinned ABI-4 modules privately and verify
+    # that every consumer resolves both modules from the installed bundle.
+    prefix=${FACELOCK_OPENCV_PREFIX:?build the Arch release with ci-build.sh}
+    for module in core imgproc; do
+        soname=libopencv_${module}.so.413
+        install -m0644 "$prefix/lib/$soname" "$bundle/$soname"
+    done
+    for elf in "$bundle"/{recognize,libfacefast_native.so,libopencv_*.so.413}; do
+        patchelf --set-rpath '$ORIGIN' "$elf"
+        env -u LD_LIBRARY_PATH ldd "$elf" > "$work/linked"
+        if grep -q 'not found' "$work/linked"; then cat "$work/linked"; exit 1; fi
+        if awk -v here="$bundle/" '$1 ~ /^libopencv_/ && index($3,here)!=1 {bad=1} END {exit !bad}' "$work/linked"; then
+            echo 'OpenCV resolved outside the private bundle' >&2; exit 1
+        fi
+    done
+    cp -R "$prefix/share/licenses/opencv4" "$stage/usr/share/licenses/facelock/opencv4"
     cat > "$stage/.PKGINFO" <<INFO
 pkgname = facelock
 pkgbase = facelock
@@ -140,17 +148,11 @@ packager = FaceLock maintainers
 size = $(du -sb "$stage" | cut -f1)
 arch = x86_64
 license = BSL-1.0
+license = Apache-2.0
 INFO
-    for dep in python sudo acl ca-certificates v4l-utils pam pambase glibc gcc-libs; do
+    for dep in python sudo acl ca-certificates v4l-utils pam pambase glibc libgcc libstdc++ zlib; do
         echo "depend = $dep" >> "$stage/.PKGINFO"
     done
-    pacman -Qqo -- "${opencv_libs[@]}" | sort -u > "$work/opencv-owners"
-    [[ -s $work/opencv-owners ]]
-    while read -r owner; do
-        echo "depend = $owner>=$major.$minor"
-        echo "depend = $owner<$major.$((minor + 1))"
-    done < "$work/opencv-owners" >> "$stage/.PKGINFO"
-
     (cd "$stage" && bsdtar --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,sha256' \
        --uid 0 --gid 0 -czf "$work/mtree" .PKGINFO etc usr)
     mv "$work/mtree" "$stage/.MTREE"

@@ -69,7 +69,7 @@ while IFS= read -r path; do
 done < "$tmp/list" > "$tmp/files"
 grep -Fxq /usr/bin/facelock "$tmp/files" || fail "CLI has no package ownership"
 grep -Fxq "$service" "$tmp/files" || fail "PAM service has no package ownership"
-[[ $(command -v facelock) == /usr/bin/facelock ]] || fail "CLI path mismatch"
+[[ $(command -v facelock) -ef /usr/bin/facelock ]] || fail "CLI path mismatch"
 facelock --help >/dev/null
 facelock setup --help >/dev/null
 status=0
