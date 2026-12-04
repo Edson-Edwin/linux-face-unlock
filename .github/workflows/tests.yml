@@ -1,0 +1,12 @@
+name: Camera-free checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked --manifest-path controller/Cargo.toml --lib
+      - run: python3 tests/test_enrollment.py
+      - run: python3 cli/facelock --help

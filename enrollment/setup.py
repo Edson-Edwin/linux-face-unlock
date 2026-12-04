@@ -26,6 +26,12 @@ def trusted_directory(path, mode):
             raise SystemExit(f'Expected an administrator-controlled directory: {directory}')
 
 
+def trusted_file(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode & 0o022:
+        raise SystemExit(f'Expected an administrator-controlled file: {path}')
+
+
 def put_once(path, data, mode):
     with tempfile.NamedTemporaryFile(dir=path.parent) as f:
         f.write(data)
@@ -50,12 +56,12 @@ def main():
     config, models, weights = (Path(meta[k]) for k in ('config', 'models', 'weights'))
     for path, mode in [(config.parent, 0o755), (weights, 0o755), (models, 0o711)]:
         trusted_directory(path, mode)
+    if config.exists() or config.is_symlink():
+        trusted_file(config)
     for name, expected in WEIGHTS.items():
         dest = weights / name
         if dest.exists() or dest.is_symlink():
-            info = dest.lstat()
-            if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode & 0o022:
-                p.error(f'Installed model must be administrator-controlled: {name}')
+            trusted_file(dest)
         src = dest if dest.exists() else args.weights_from / name
         with src.open('rb') as f:
             data = f.read(32 * 1024 * 1024 + 1)
