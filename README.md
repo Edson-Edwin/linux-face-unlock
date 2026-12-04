@@ -22,7 +22,6 @@ On one Fedora laptop, the installed worker took **0.42 seconds** and peaked at *
 | Elapsed time | 1.148 s | 0.420 s | 63% |
 | CPU time | 0.878 CPU-s | 0.240 CPU-s | 73% |
 | Peak resident memory | 225.0 MiB | 63.6 MiB | 72% |
-| Successful attempts | 5/5 | 5/5 | — |
 
 The reference test used Fedora 44 on x86-64, an infrared camera, dlib 20.0.1 and OpenCV 4.13.0. Five alternating pairs used fresh workers, warm filesystem caches and the same enrollment and camera settings. Five more attempts measured the installed FaceLock path including its compatibility wrapper. Timing includes startup, camera opening and recognition. CPU time measures processor work per attempt. Peak RSS is the worker's maximum resident memory. Zero native workers remained after the runs.
 
