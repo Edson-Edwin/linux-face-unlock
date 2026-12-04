@@ -11,7 +11,7 @@ asset_dir=$(dirname "$package")
 bootstrap="$asset_dir/install-linux.sh"
 [[ -f "$package" && -f "$bootstrap" ]] || fail "missing native package or rendered bootstrap"
 . /etc/os-release
-[[ $ID == "$distro" && ${VERSION_ID:-rolling} == "$version" ]] || fail "unexpected container $ID ${VERSION_ID:-rolling}"
+[[ $ID == "$distro" && ( $ID == arch || ${VERSION_ID:-} == "$version" ) ]] || fail "unexpected container $ID ${VERSION_ID:-rolling}"
 service=/etc/pam.d/facelock-local
 bundle=/usr/lib/facelock
 [[ ! -e $service && ! -e $bundle && ! -e /usr/bin/facelock ]] || fail "requires fresh base image"

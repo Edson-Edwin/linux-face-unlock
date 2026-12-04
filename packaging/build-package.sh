@@ -76,7 +76,7 @@ Section: utils
 Priority: optional
 Maintainer: FaceLock maintainers <226702932+Edson-Edwin@users.noreply.github.com>
 Depends: $deps, python3, sudo, acl, ca-certificates, v4l-utils, libpam-runtime
-Homepage: https://github.com/Edson-Edwin/facelock
+Homepage: https://github.com/Edson-Edwin/linux-face-unlock
 Description: On-demand infrared face recognition for local Linux screen lockers
  Includes standalone enrollment and an isolated Linux-PAM service.
 CONTROL
@@ -92,7 +92,7 @@ Version: $version
 Release: 1%{?dist}
 Summary: On-demand infrared face recognition for local Linux screen lockers
 License: BSL-1.0
-URL: https://github.com/Edson-Edwin/facelock
+URL: https://github.com/Edson-Edwin/linux-face-unlock
 Source0: files.tar.gz
 BuildArch: x86_64
 Requires: python3, sudo, acl, ca-certificates, v4l-utils, pam, authselect
@@ -142,7 +142,7 @@ pkgname = facelock
 pkgbase = facelock
 pkgver = $version-1
 pkgdesc = On-demand infrared face recognition for local Linux screen lockers
-url = https://github.com/Edson-Edwin/facelock
+url = https://github.com/Edson-Edwin/linux-face-unlock
 builddate = $(date +%s)
 packager = FaceLock maintainers
 size = $(du -sb "$stage" | cut -f1)

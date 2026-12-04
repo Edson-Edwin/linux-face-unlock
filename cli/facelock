@@ -124,7 +124,7 @@ def doctor(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=
-        'Setup and supported cameras: https://github.com/Edson-Edwin/facelock#get-started')
+        'Setup and supported cameras: https://github.com/Edson-Edwin/linux-face-unlock#get-started')
     commands = parser.add_subparsers(dest='command', required=True)
     check = commands.add_parser('doctor', help='Check hardware, paths and installed dependencies.')
     for key, option in [('config', '--config'), ('models', '--models-dir'), ('weights', '--dlib-dir')]:

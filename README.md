@@ -1,4 +1,4 @@
-# FaceLock
+# Linux Face Unlock (FaceLock)
 
 FaceLock brings on-demand infrared face unlock to compatible Linux screen lockers. Start with a fresh enrollment, or choose [Howdy](https://github.com/boltgolt/howdy) compatibility mode to reuse an existing setup. The package includes camera diagnostics, enrollment, a recognition test and an optional local PAM service. A Rust controller starts a small native recognition engine when a client requests authentication and exits after the attempt.
 
@@ -33,10 +33,10 @@ These figures apply to the original measured integration. This repository packag
 Run this command in a terminal on **x86-64 Fedora 44, Ubuntu 24.04 or 26.04, Debian 13, or Arch Linux**. The release installer selects the native package, verifies its SHA-256 digest and asks your package manager to install it and its runtime dependencies.
 
 ```sh
-curl -fsSL https://github.com/Edson-Edwin/facelock/releases/latest/download/install-linux.sh | bash
+curl -fsSL https://github.com/Edson-Edwin/linux-face-unlock/releases/latest/download/install-linux.sh | bash
 ```
 
-You can also download the appropriate RPM, DEB or Arch package directly from [Releases](https://github.com/Edson-Edwin/facelock/releases). Each package provides `facelock`, its recognition worker, and the isolated `facelock-local` PAM service. Your screen locker must explicitly select that service to use it.
+You can also download the appropriate RPM, DEB or Arch package directly from [Releases](https://github.com/Edson-Edwin/linux-face-unlock/releases). Each package provides `facelock`, its recognition worker, and the isolated `facelock-local` PAM service. Your screen locker must explicitly select that service to use it.
 
 **Set up your camera.** FaceLock needs a V4L2 infrared camera supporting the **GREY** pixel format. From your own account, list the devices with `v4l2-ctl --list-devices`, then check a candidate with `v4l2-ctl --device /dev/videoN --list-formats-ext`. Substitute your GREY device in the following commands:
 
@@ -64,8 +64,8 @@ For other architectures or a custom Howdy integration, clone with submodules and
 
 ```sh
 sudo dnf install git gcc gcc-c++ cmake rust cargo opencv-devel kernel-headers v4l-utils acl pam-devel
-git clone --recurse-submodules https://github.com/Edson-Edwin/facelock.git
-cd facelock
+git clone --recurse-submodules https://github.com/Edson-Edwin/linux-face-unlock.git
+cd linux-face-unlock
 ./build.sh
 python3 tools/fetch-weights.py
 sudo ./install.sh

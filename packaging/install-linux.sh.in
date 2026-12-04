@@ -44,7 +44,7 @@ install_facelock() {
         cp -- "$2/$asset" "$package"
     elif [[ $# == 0 ]]; then
         curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error --retry 3 \
-            "https://github.com/Edson-Edwin/facelock/releases/download/v@VERSION@/$asset" -o "$package"
+            "https://github.com/Edson-Edwin/linux-face-unlock/releases/download/v@VERSION@/$asset" -o "$package"
     else
         echo 'Usage: install-linux.sh [--local-dir DIRECTORY]' >&2
         return 2
