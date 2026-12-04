@@ -1,6 +1,6 @@
 # Linux Face Unlock (FaceLock)
 
-FaceLock brings on-demand infrared face unlock to compatible Linux screen lockers. Start with a fresh enrollment, or choose [Howdy](https://github.com/boltgolt/howdy) compatibility mode to reuse an existing setup. The package includes camera diagnostics, enrollment, a recognition test and an optional local PAM service. A Rust controller starts a small native recognition engine when a client requests authentication and exits after the attempt.
+FaceLock is an open-source infrared face unlock tool for Linux, released under the [Boost Software License 1.0](LICENSE). It runs on demand and integrates with compatible screen lockers. Start with a fresh enrollment, or choose [Howdy](https://github.com/boltgolt/howdy) compatibility mode to reuse an existing setup. The package includes camera diagnostics, enrollment, a recognition test and an optional local PAM service. A Rust controller starts a small native recognition engine when a client requests authentication and exits after the attempt.
 
 On one Fedora laptop, the installed worker took **0.42 seconds** and peaked at **64 MiB** per successful recognition. The previous Howdy Python worker on the same machine took **1.15 seconds** and peaked at **225 MiB**.
 
