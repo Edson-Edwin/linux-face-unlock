@@ -1,0 +1,31 @@
+name: Publish release packages to GHCR
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Verify published release files and push the package bundle
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          mkdir files
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir files
+          (cd files && sha256sum --strict -c SHA256SUMS)
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$TAG"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$TAG" \
+            --label "org.opencontainers.image.description=FaceLock native Linux installation packages" \
+            -t "$image" -f - files <<'DOCKERFILE'
+          FROM scratch
+          COPY . /packages/
+          DOCKERFILE
+          docker push "$image"

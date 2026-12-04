@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Camera-free lifecycle test. Run only inside a disposable matching runtime image.
+set -euo pipefail
+
+fail() { echo "Package test failed: $*" >&2; exit 1; }
+[[ $# == 3 ]] || fail "usage: test-package.sh DISTRO VERSION PACKAGE_PATH"
+[[ $EUID == 0 ]] || fail "run as root in a disposable runtime container"
+[[ -e /.dockerenv || -e /run/.containerenv ]] || fail "refusing to modify a non-container host"
+distro=$1 version=$2 package=$(realpath "$3")
+asset_dir=$(dirname "$package")
+bootstrap="$asset_dir/install-linux.sh"
+[[ -f "$package" && -f "$bootstrap" ]] || fail "missing native package or rendered bootstrap"
+. /etc/os-release
+[[ $ID == "$distro" && ${VERSION_ID:-rolling} == "$version" ]] || fail "unexpected container $ID ${VERSION_ID:-rolling}"
+service=/etc/pam.d/facelock-local
+bundle=/usr/lib/facelock
+[[ ! -e $service && ! -e $bundle && ! -e /usr/bin/facelock ]] || fail "requires fresh base image"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export DEBIAN_FRONTEND=noninteractive
+case $distro in
+    fedora) account=password-auth ;;
+    ubuntu|debian) account=common-account ;;
+    arch)
+        account=system-local-login
+        # Official Arch images may ship without a sync database. Stay on a single
+        # fully upgraded repository snapshot before exercising the local install.
+        pacman -Syu --noconfirm
+        ;;
+    *) fail "unsupported distribution $distro" ;;
+esac
+
+list_owned() {
+    case $distro in
+        fedora) rpm -ql facelock ;;
+        ubuntu|debian) dpkg-query -L facelock ;;
+        arch) pacman -Qlq facelock ;;
+    esac
+}
+installed() {
+    case $distro in
+        fedora) rpm -q facelock >/dev/null 2>&1 ;;
+        ubuntu|debian) [[ $(dpkg-query -W -f='${db:Status-Status}' facelock 2>/dev/null) == installed ]] ;;
+        arch) pacman -Q facelock >/dev/null 2>&1 ;;
+    esac
+}
+
+# Preserve checksums of pre-existing entry points. Ordinary distro dependencies
+# can add new PAM services independently of the isolated FaceLock service.
+pam_snapshot="$tmp/pam.sha256"
+touch "$pam_snapshot"
+for dir in /etc/pam.d /usr/lib/pam.d; do
+    for name in login sshd sudo su sddm gdm-password; do
+        [[ ! -f "$dir/$name" ]] || sha256sum "$dir/$name" >> "$pam_snapshot"
+    done
+done
+
+mkdir "$tmp/altered"
+printf 'intentionally corrupt test fixture\n' > "$tmp/altered/${package##*/}"
+if bash "$bootstrap" --local-dir "$tmp/altered"; then fail "accepted a corrupt release asset"; fi
+if installed; then fail "package registered after checksum failure"; fi
+[[ ! -e $service && ! -e /usr/bin/facelock ]] || fail "wrote files after checksum failure"
+
+bash "$bootstrap" --local-dir "$asset_dir"
+installed || fail "package missing from native manager"
+list_owned > "$tmp/list"
+while IFS= read -r path; do
+    if [[ -f $path || -L $path ]]; then printf '%s\n' "$path"; fi
+done < "$tmp/list" > "$tmp/files"
+grep -Fxq /usr/bin/facelock "$tmp/files" || fail "CLI has no package ownership"
+grep -Fxq "$service" "$tmp/files" || fail "PAM service has no package ownership"
+[[ $(command -v facelock) == /usr/bin/facelock ]] || fail "CLI path mismatch"
+facelock --help >/dev/null
+facelock setup --help >/dev/null
+status=0
+facelock doctor > "$tmp/doctor" || status=$?
+cat "$tmp/doctor"
+[[ $status == 1 ]] || fail "expected doctor to report missing camera and enrollment"
+grep -Fq 'OK  Installed recognizer and runtime libraries' "$tmp/doctor" || fail "recognizer is unusable"
+grep -Fq 'OK  Native enrollment library' "$tmp/doctor" || fail "missing enrollment library"
+for file in recognize pam_facelock.so libfacefast_native.so; do
+    [[ -f "$bundle/$file" ]] || fail "missing $file"
+    ldd "$bundle/$file" > "$tmp/ldd"
+    if grep -F 'not found' "$tmp/ldd"; then fail "unresolved runtime dependency"; fi
+done
+grep -Eq "^auth[[:space:]]+requisite[[:space:]]+$bundle/pam_facelock\.so[[:space:]]*$" "$service" || fail "PAM module path mismatch"
+grep -Eq "^account[[:space:]]+include[[:space:]]+$account[[:space:]]*$" "$service" || fail "PAM account policy mismatch"
+[[ -f /etc/pam.d/$account || -f /usr/lib/pam.d/$account ]] || fail "missing distribution account policy $account"
+grep -aqF "$bundle/recognize" "$bundle/pam_facelock.so" || fail "PAM module points at incorrect worker"
+for dir in /etc/pam.d /usr/lib/pam.d; do
+    if [[ -d $dir ]] && grep -REl --exclude=facelock-local 'pam_facelock\.so|facelock-local' "$dir"; then
+        fail "modified another service to activate face authentication"
+    fi
+done
+[[ ! -s $pam_snapshot ]] || sha256sum -c "$pam_snapshot"
+
+# No camera or real enrollment. Simulate data written after package installation.
+config=/etc/facelock/config.ini
+enrollment=/var/lib/facelock/models/test-fixture.dat
+mkdir -p "$(dirname "$config")" "$(dirname "$enrollment")"
+printf '[video]\ndevice_path=/dev/null\n' > "$config"
+printf 'synthetic preservation marker\n' > "$enrollment"
+chmod 0600 "$enrollment"
+sha256sum "$config" "$enrollment" > "$tmp/user.sha256"
+case $distro in
+    fedora) dnf reinstall -y "$package" ;;
+    ubuntu|debian) apt-get install -y --reinstall "$package" ;;
+    arch) pacman -U --noconfirm "$package" ;;
+esac
+sha256sum -c "$tmp/user.sha256"
+facelock --help >/dev/null
+case $distro in
+    fedora) dnf remove -y facelock ;;
+    ubuntu|debian) apt-get remove -y facelock ;;
+    arch) pacman -R --noconfirm facelock ;;
+esac
+if installed; then fail "still registered as installed"; fi
+while IFS= read -r path; do
+    [[ ! -e $path && ! -L $path ]] || fail "package file survived removal: $path"
+done < "$tmp/files"
+[[ ! -d $bundle ]] || fail "bundle directory survived removal"
+sha256sum -c "$tmp/user.sha256"
+[[ ! -s $pam_snapshot ]] || sha256sum -c "$pam_snapshot"
+echo "PASS $distro $version: bootstrap integrity, install, runtime, PAM isolation, reinstall, removal, enrollment preservation"

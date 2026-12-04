@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: BSL-1.0
+# Each release embeds the hashes of the exact packages tested for that version.
+set -euo pipefail
+
+select_asset() {
+    case "$1:$2:$3" in
+        fedora:44:x86_64) echo facelock-fedora-44-x86_64.rpm ;;
+        ubuntu:24.04:x86_64|ubuntu:26.04:x86_64) echo "facelock-ubuntu-$2-amd64.deb" ;;
+        debian:13:x86_64) echo facelock-debian-13-amd64.deb ;;
+        arch:*:x86_64) echo facelock-arch-x86_64.pkg.tar.zst ;;
+        *) echo "No FaceLock @VERSION@ binary for $1 $2 ($3)." >&2; return 1 ;;
+    esac
+}
+
+install_facelock() {
+    local asset expected package
+    local -a elevate=()
+    . /etc/os-release
+    asset=$(select_asset "$ID" "${VERSION_ID:-rolling}" "$(uname -m)")
+    case "$asset" in
+@DIGESTS@
+        *) return 1 ;;
+    esac
+    if [[ -e /usr/local/bin/facelock || -e /usr/local/libexec/facelock/.installation.json ]]; then
+        echo 'A source installation is present. Run its uninstall.sh before switching to the native package. It retains your enrollment.' >&2
+        return 1
+    fi
+    if [[ -e /etc/pam.d/facelock-local ]]; then
+        case "$ID" in
+            fedora) owner=$(rpm -qf --qf '%{NAME}' /etc/pam.d/facelock-local || true) ;;
+            arch) owner=$(pacman -Qqo /etc/pam.d/facelock-local || true) ;;
+            *) owner=$(dpkg-query -S /etc/pam.d/facelock-local | cut -d: -f1 || true) ;;
+        esac
+        if [[ $owner != facelock ]]; then
+            echo 'An independently managed facelock-local PAM service already exists. Resolve the conflict before installation.' >&2
+            return 1
+        fi
+    fi
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    package="$tmp/$asset"
+    if [[ $# == 2 && $1 == --local-dir ]]; then
+        cp -- "$2/$asset" "$package"
+    elif [[ $# == 0 ]]; then
+        curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error --retry 3 \
+            "https://github.com/Edson-Edwin/facelock/releases/download/v@VERSION@/$asset" -o "$package"
+    else
+        echo 'Usage: install-linux.sh [--local-dir DIRECTORY]' >&2
+        return 2
+    fi
+    (cd "$tmp" && printf '%s  %s\n' "$expected" "$asset" | sha256sum -c -)
+    if [[ $EUID != 0 ]]; then elevate=(sudo); fi
+    case "$ID" in
+        fedora) "${elevate[@]}" dnf install -y "$package" ;;
+        ubuntu|debian) "${elevate[@]}" apt-get update && "${elevate[@]}" apt-get install -y "$package" ;;
+        arch) "${elevate[@]}" pacman -U --needed --noconfirm "$package" ;;
+    esac
+    echo 'Installed FaceLock. Run facelock doctor to check your camera and setup.'
+    rm -rf -- "$tmp"
+    trap - EXIT
+}
+
+# Run in a subshell to scope EXIT cleanup, including download or install failure.
+(install_facelock "$@")

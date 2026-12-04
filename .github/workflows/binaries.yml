@@ -1,0 +1,89 @@
+name: Build and test binary packages
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Numeric package version (major.minor.patch)
+        type: string
+        default: '0.1.0'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.distro }} ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: fedora
+            version: '44'
+            image: fedora:44
+            artifact: facelock-fedora-44-x86_64.rpm
+          - distro: ubuntu
+            version: '24.04'
+            image: ubuntu:24.04
+            artifact: facelock-ubuntu-24.04-amd64.deb
+          - distro: ubuntu
+            version: '26.04'
+            image: ubuntu:26.04
+            artifact: facelock-ubuntu-26.04-amd64.deb
+          - distro: debian
+            version: '13'
+            image: debian:13
+            artifact: facelock-debian-13-amd64.deb
+          - distro: arch
+            version: rolling
+            image: archlinux:base
+            artifact: facelock-arch-x86_64.pkg.tar.zst
+    env:
+      DISTRO: ${{ matrix.distro }}
+      DISTRO_VERSION: ${{ matrix.version }}
+      BASE_IMAGE: ${{ matrix.image }}
+      ASSET: ${{ matrix.artifact }}
+      FACELOCK_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Select the distribution image and Rust toolchain
+        run: |
+          docker pull --platform linux/amd64 "$BASE_IMAGE"
+          image_id=$(docker image inspect --format '{{.Id}}' "$BASE_IMAGE")
+          rustup toolchain install stable --profile minimal
+          rust_dir=$(rustc +stable --print sysroot)
+          echo "IMAGE_ID=$image_id" >> "$GITHUB_ENV"
+          echo "RUST_DIR=$rust_dir" >> "$GITHUB_ENV"
+          docker image inspect --format '{{json .RepoDigests}}' "$BASE_IMAGE"
+          rustc +stable -Vv
+
+      - name: Build standalone package
+        run: |
+          docker run --rm --platform linux/amd64 \
+            -v "$GITHUB_WORKSPACE:/src" -v "$RUST_DIR:/opt/rust:ro" \
+            -e FACELOCK_VERSION -w /src "$IMAGE_ID" \
+            bash packaging/ci-build.sh "$DISTRO" "$DISTRO_VERSION"
+          test -s "release/$ASSET"
+          sudo chown -R "$(id -u):$(id -g)" release/
+          python3 packaging/render-installer.py "$FACELOCK_VERSION" release --single "$ASSET"
+
+      - name: Install, reinstall and remove package on a clean system
+        run: |
+          docker run --rm --platform linux/amd64 \
+            -v "$GITHUB_WORKSPACE/release:/packages:ro" \
+            -v "$GITHUB_WORKSPACE/packaging/test-package.sh:/test-package.sh:ro" \
+            "$IMAGE_ID" bash /test-package.sh "$DISTRO" "$DISTRO_VERSION" "/packages/$ASSET"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: release/${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

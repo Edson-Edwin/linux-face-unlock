@@ -28,13 +28,39 @@ The reference test used Fedora 44 on x86-64, an infrared camera, dlib 20.0.1 and
 
 These figures apply to the original measured integration. This repository packages its recognition engine for other installations. Camera startup, library builds and lighting affect results, and the public PAM adapter has separate tests. [Reference measurements](benchmarks/reference.json)
 
-## Get started
+## Install on Linux
 
-You need Linux, a V4L2 infrared camera that provides the **GREY** pixel format, and a local user account. To connect FaceLock to a graphical locker, the locker must support a separate face PAM service. The reference machine ran Fedora on x86-64. The build also supports generic CPU flags. Other architectures have not been hardware-tested.
+Run this command in a terminal on **x86-64 Fedora 44, Ubuntu 24.04 or 26.04, Debian 13, or Arch Linux**. The release installer selects the native package, verifies its SHA-256 digest and asks your package manager to install it and its runtime dependencies.
 
-You can set `FACELOCK_CPU=generic` before building to disable the optional x86 AVX path.
+```sh
+curl -fsSL https://github.com/Edson-Edwin/facelock/releases/latest/download/install-linux.sh | bash
+```
 
-Install Git, a C++17 compiler, CMake 3.20+, OpenCV 4 development files, Rust/Cargo with edition 2024 support, Python 3, V4L2 utilities and POSIX ACL tools. For example, on Fedora:
+You can also download the appropriate RPM, DEB or Arch package directly from [Releases](https://github.com/Edson-Edwin/facelock/releases). Each package provides `facelock`, its recognition worker, and the isolated `facelock-local` PAM service. Your screen locker must explicitly select that service to use it.
+
+**Set up your camera.** FaceLock needs a V4L2 infrared camera supporting the **GREY** pixel format. From your own account, list the devices with `v4l2-ctl --list-devices`, then check a candidate with `v4l2-ctl --device /dev/videoN --list-formats-ext`. Substitute your GREY device in the following commands:
+
+```sh
+facelock-fetch-weights
+facelock setup --camera /dev/videoN --weights-from "$PWD/weights"
+facelock enroll
+facelock doctor
+facelock try
+```
+
+The first command fetches the two public dlib models and verifies their checksums. For offline setup, supply the directory containing your copies to `--weights-from`. Enrollment asks for confirmation and stores your template in `/var/lib/facelock/models`. See the [integration guide](integration/README.md) to test and select the PAM service. The original hardware benchmark used a Fedora laptop. Package tests use clean distribution containers.
+
+**Uninstall** with the same package manager used for installation. Switch your locker back to its usual authentication service first. Removal preserves local configuration, model weights and enrollments.
+
+| Distribution | Remove FaceLock |
+|---|---|
+| Fedora | `sudo dnf remove facelock` |
+| Ubuntu or Debian | `sudo apt remove facelock` |
+| Arch | `sudo pacman -R facelock` |
+
+## Build from source
+
+For other architectures or a custom Howdy integration, clone with submodules and use the source installer. You need Git, a C++17 compiler, CMake 3.20+, OpenCV 4 development files, Rust/Cargo with edition 2024 support, Python 3, V4L2 utilities and ACL tools. On Fedora:
 
 ```sh
 sudo dnf install git gcc gcc-c++ cmake rust cargo opencv-devel kernel-headers v4l-utils acl pam-devel
@@ -45,18 +71,7 @@ python3 tools/fetch-weights.py
 sudo ./install.sh
 ```
 
-**Choose your IR camera.** Run `v4l2-ctl --list-devices`, then `v4l2-ctl --device /dev/videoN --list-formats-ext` for a candidate. Replace `/dev/videoN` below with a device listing GREY. Run the following from your own account in a local terminal. Setup and enrollment request administrator authorization.
-
-```sh
-facelock setup --camera /dev/videoN --weights-from "$PWD/dist/weights"
-facelock enroll
-facelock doctor
-facelock try
-```
-
-Enrollment captures a single face template. It requires confirmation and refuses to replace an existing template. Configuration lives in `/etc/facelock`; administrator-owned enrollments live in `/var/lib/facelock/models`. Your account receives read access to its own template for unprivileged locker use. To run offline, provide a directory with the two standard decompressed dlib weights to `--weights-from`. Setup verifies their hashes. Model provenance and terms are available in the [dlib models repository](https://github.com/davisking/dlib-models).
-
-**Connect your screen locker.** Select the optional PAM installation using `--pam` as described in the [integration guide](integration/README.md). The service is named `facelock-local`. Test it separately and keep your usual password entry available. Run `sudo ./uninstall.sh` to remove the packaged programs and service. Enrollment and configuration are preserved.
+Use `dist/weights` for source-built setup. Select `./install.sh --pam` if you want the separate PAM service. Use `sudo ./uninstall.sh` to remove a source installation before switching to a native package. You can set `FACELOCK_CPU=generic` for a generic CPU build.
 
 ## Already use Howdy?
 
