@@ -55,11 +55,11 @@ The storage policy requires a sealed record. The motion policy asks the enrolled
 
 ## Face recognition performance
 
-| Median per successful recognition | Howdy | FaceLock 0.1.2 |
-|---|---:|---:|
-| Elapsed time | 1,148 ms | 307 ms |
-| CPU time | 878 ms | 220 ms |
-| Peak worker RAM | 225.0 MiB | 62.88 MiB |
+| Median per successful recognition | Howdy | FaceLock 0.1.2 | Improvement (Howdy ÷ FaceLock) |
+|---|---:|---:|---:|
+| Elapsed time | 1,148 ms | 307 ms | 3.74× · 73.3% less time |
+| CPU time | 878 ms | 220 ms | 3.99× · 74.9% less CPU time |
+| Peak worker RAM | 225.0 MiB | 62.88 MiB | 3.58× · 72.1% less RAM |
 
 The columns come from separate sessions on one Fedora 44 x86-64 laptop with an infrared camera and warm filesystem caches. Both measure a fresh worker from startup to exit. Howdy used five successful attempts. FaceLock used the 17 successful attempts from a 20-attempt run in Howdy compatibility mode. [Howdy measurements](benchmarks/reference.json) · [FaceLock measurements](benchmarks/repeated-ir.json)
 
