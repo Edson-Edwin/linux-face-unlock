@@ -6,7 +6,7 @@ On one Fedora laptop, the installed worker took **0.42 seconds** and peaked at *
 
 ## What changed
 
-| | Reference Howdy setup | FaceLock |
+| Feature | Howdy | Current FaceLock |
 |---|---|---|
 | Startup | Imports Python, NumPy, dlib and the distribution's full OpenCV Python package | Starts a Rust executable linked to dlib and OpenCV core/imgproc |
 | Camera input | OpenCV video capture | Direct Linux V4L2 capture with bounded buffers for GREY infrared frames |
@@ -15,9 +15,9 @@ On one Fedora laptop, the installed worker took **0.42 seconds** and peaked at *
 | Matching | Minimum Euclidean distance to enrolled templates | Same rule with a tiny conservative rounding guard at the upper threshold |
 | Hardware and features | Supports multiple camera backends and optional authentication features | Targets a narrower GREY infrared setup. Unsupported options such as enabled rubberstamps cause authentication to fail |
 
-## Measured difference
+## Face recognition performance
 
-| Median per recognition | Previous Howdy worker | Installed FaceLock worker | Reduction |
+| Median per recognition | Howdy | Current FaceLock | Reduction |
 |---|---:|---:|---:|
 | Elapsed time | 1.148 s | 0.420 s | 63% |
 | CPU time | 0.878 CPU-s | 0.240 CPU-s | 73% |
@@ -26,18 +26,6 @@ On one Fedora laptop, the installed worker took **0.42 seconds** and peaked at *
 The reference test used Fedora 44 on x86-64, an infrared camera, dlib 20.0.1 and OpenCV 4.13.0. Five alternating pairs used fresh workers, warm filesystem caches and the same enrollment and camera settings. Five more attempts measured the installed FaceLock path including its compatibility wrapper. Timing includes startup, camera opening and recognition. CPU time measures processor work per attempt. Peak RSS is the worker's maximum resident memory. Zero native workers remained after the runs.
 
 These figures apply to the original measured integration. This repository packages its recognition engine for other installations. Camera startup, library builds and lighting affect results, and the public PAM adapter has separate tests. [Reference measurements](benchmarks/reference.json)
-
-### Setup performance: verifying cached models
-
-During setup, `facelock-fetch-weights` checks both model files against their expected SHA-256 hashes. The Rust utility reads them in 64 KiB chunks. The streaming Python prototype provides a comparison for the effect of chunked reads alone.
-
-| Metric per verification | Previous Python | Streaming Python prototype | Released Rust implementation | Reduction vs. previous Python |
-|---|---:|---:|---:|---:|
-| Elapsed time | 69.26 ms | 60.21 ms | 20.97 ms | 70% |
-| CPU time | 67.38 ms | 59.44 ms | 20.28 ms | 70% |
-| Peak resident memory | 41.37 MiB | 20.03 MiB | 2.12 MiB | 95% |
-
-Each column reports the median of 24 fresh processes on Fedora 44 x86-64, with warm filesystem caches and the same 31,616,555 bytes of model data. The previous Python version is from `6984bf2`. These figures cover local verification. Download time and face recognition are separate workloads.
 
 ## Install on Linux
 
