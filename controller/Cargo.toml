@@ -11,6 +11,7 @@ policy-fixture = []
 
 [dependencies]
 libc = "=0.2.191"
+serde_core = "=1.0.229"
 serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 
 [[bin]]

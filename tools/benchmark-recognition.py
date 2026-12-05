@@ -41,7 +41,7 @@ def attempt(command):
                 obj = json.loads(raw)
                 row['stages'] = {key: obj[key] for key in
                                  ('camera_started_us', 'models_ready_us', 'first_frame_processed_us',
-                                  'first_usable_processed_us', 'completed_us', 'frames', 'temporal_consistent') if key in obj}
+                                  'first_usable_processed_us', 'completed_us', 'frames', 'compared_frames', 'temporal_consistent') if key in obj}
         return row
 
 
@@ -57,6 +57,14 @@ def summarize(rows):
     return result
 
 
+def nonmatch_results(rows):
+    accepted = sum(r['exit'] == 0 for r in rows)
+    rejected = sum(r['exit'] == 11 and r.get('stages', {}).get('compared_frames', 0) > 0
+                   for r in rows)
+    return dict(attempts=len(rows), false_accepts=accepted, observed_rejections=rejected,
+                inconclusive=len(rows)-accepted-rejected)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
@@ -64,12 +72,16 @@ def main():
     group.add_argument('--pam-service', choices=['facelock-local', 'quickshell-face'],
                        help='Measure the local PAM call via pamtester, including helper startup')
     parser.add_argument('--baseline', type=Path, help='Alternate against a second worker on the same camera')
+    parser.add_argument('--expect-nonmatch', action='store_true',
+                        help='Consented wrong-person trial. A timeout counts only if a valid face was compared.')
     parser.add_argument('--observe-temporal', action='store_true',
                         help='Evaluate consecutive matches in the candidate only; never authenticate')
     parser.add_argument('--attempts', type=int, default=1, help='Attempts per build, 1–100')
     args = parser.parse_args()
     if os.geteuid() == 0 or os.getuid() != os.geteuid():
         parser.error('Run as the enrolled desktop user.')
+    if args.expect_nonmatch and (args.baseline or args.pam_service or args.observe_temporal):
+        parser.error('Wrong-person evaluation requires a single timing-enabled worker.')
     if args.observe_temporal and (args.baseline or args.pam_service):
         parser.error('Temporal observations run only on the candidate worker.')
     if not 1 <= args.attempts <= 100 or (args.pam_service and args.baseline):
@@ -91,7 +103,15 @@ def main():
     for index in range(args.attempts):
         order = list(commands) if index % 2 == 0 else reversed(commands)
         for label in order:
-            samples[label].append(attempt(commands[label]))
+            row = attempt(commands[label])
+            samples[label].append(row)
+        if args.expect_nonmatch and samples['candidate'][-1]['exit'] == 0:
+            break
+    if args.expect_nonmatch:
+        rows = samples['candidate']
+        report = nonmatch_results(rows)
+        print(json.dumps(dict(scope='wrong_person', **report, runs=rows), indent=2))
+        return 0 if report['observed_rejections'] == args.attempts else 1
     if args.observe_temporal:
         complete = sum(r['exit'] == 16 and r.get('stages', {}).get('temporal_consistent') is True
                        for r in samples['candidate'])

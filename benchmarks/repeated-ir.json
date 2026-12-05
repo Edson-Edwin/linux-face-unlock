@@ -1,0 +1,67 @@
+{
+  "source_base": "71ceebd35fc44339f0e3a7ed54d92ac1f0b64835",
+  "system": "Fedora 44 x86-64, laptop IR camera, Howdy compatibility mode",
+  "workload": "20 alternating pairs, one enrolled person, same enrollment and camera, fresh worker process for each attempt, warm system. Direct worker timing includes startup and exit.",
+  "units": {
+    "wall_ms": "monotonic elapsed milliseconds",
+    "cpu_ms": "user + system CPU milliseconds",
+    "peak_mib": "worker peak RSS, MiB"
+  },
+  "builds": {
+    "baseline": {
+      "sha256": "01b602a89292352b67ca3e1932f95954325ab4e7aaa58c30df9eaa480f447569",
+      "successful_attempt_summary": {
+        "attempts": 20,
+        "successes": 17,
+        "wall_ms": {
+          "median": 395.212,
+          "maximum": 3046.423
+        },
+        "cpu_ms": {
+          "median": 221.867,
+          "maximum": 1996.045
+        },
+        "peak_mib": {
+          "median": 63.828,
+          "maximum": 67.238
+        }
+      },
+      "all_attempt_median": {
+        "wall_ms": 397.976,
+        "cpu_ms": 224.666,
+        "peak_mib": 63.855
+      },
+      "timeouts": 3
+    },
+    "candidate": {
+      "sha256": "188425fab98a7dac2c7f21a9702259ae37a7deccfa062ed9aeacac9e485e2681",
+      "successful_attempt_summary": {
+        "attempts": 20,
+        "successes": 17,
+        "wall_ms": {
+          "median": 306.597,
+          "maximum": 3701.957
+        },
+        "cpu_ms": {
+          "median": 219.628,
+          "maximum": 2546.148
+        },
+        "peak_mib": {
+          "median": 62.883,
+          "maximum": 66.512
+        }
+      },
+      "all_attempt_median": {
+        "wall_ms": 307.917,
+        "cpu_ms": 219.942,
+        "peak_mib": 62.867
+      },
+      "timeouts": 3,
+      "compared_frames_in_each_timeout": [
+        0,
+        0,
+        2
+      ]
+    }
+  }
+}

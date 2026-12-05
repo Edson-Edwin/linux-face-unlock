@@ -1,0 +1,18 @@
+{
+  "base_commit": "71ceebd35fc44339f0e3a7ed54d92ac1f0b64835",
+  "fixture": "vendor/dlib/examples/johns",
+  "dlib_commit": "9b09738b26276eb50cb9c3e8b7731ac68f146ed0",
+  "selection": "Per identity, use the first lexicographic usable portrait as the reference and compare all other portraits to each reference. Filenames and scores do not influence the comparisons after the split.",
+  "configuration": "Public portraits converted to grayscale, production GREY single-face descriptor path, max height 320, dark threshold 60, production Rust L2 matcher, single reference, cutoff 0.35.",
+  "results": {
+    "unusable_photos": 0,
+    "photos": 55,
+    "genuine_comparisons": 50,
+    "genuine_accepts": 32,
+    "wrong_face_comparisons": 200,
+    "wrong_face_accepts": 0,
+    "identities": 5,
+    "unordered_identity_pairs": 10
+  },
+  "limits": "Multiple comparisons reuse the same five people and images. The counts do not estimate a population error rate, infrared camera performance, presentation attack resistance, or end-to-end unlock reliability."
+}

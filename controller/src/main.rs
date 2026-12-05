@@ -136,6 +136,7 @@ struct Timings {
     first_frame_us: Option<u128>,
     first_usable_us: Option<u128>,
     frames: u32,
+    compared_frames: u32,
     temporal_consistent: Option<bool>,
 }
 
@@ -148,6 +149,7 @@ impl Timings {
             first_frame_us: None,
             first_usable_us: None,
             frames: 0,
+            compared_frames: 0,
             temporal_consistent: None,
         }
     }
@@ -160,7 +162,7 @@ impl Drop for Timings {
             serde_json::json!({
                 "version": 1, "camera_started_us": self.camera_us, "models_ready_us": self.engine_us,
                 "first_frame_processed_us": self.first_frame_us, "first_usable_processed_us": self.first_usable_us,
-                "completed_us": self.start.elapsed().as_micros(), "frames": self.frames, "temporal_consistent": self.temporal_consistent
+                "completed_us": self.start.elapsed().as_micros(), "frames": self.frames, "compared_frames": self.compared_frames, "temporal_consistent": self.temporal_consistent
             })
         );
     }
@@ -328,6 +330,9 @@ fn run() -> Result<(), i32> {
         for face in &result.faces[..result.face_count as usize] {
             if !face.descriptor.iter().all(|x| x.is_finite()) {
                 return Err(14);
+            }
+            if let Some(t) = timing.as_mut() {
+                t.compared_frames += 1;
             }
             if matches(&face.descriptor, &models, config.threshold) {
                 if let Some(obs) = observation.as_mut() {

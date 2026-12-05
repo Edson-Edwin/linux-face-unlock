@@ -193,45 +193,8 @@ pub fn validate_username(username: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn parse_models(bytes: &[u8]) -> Result<Vec<Descriptor>, Error> {
-    if bytes.is_empty() || bytes.len() > MAX_MODEL_BYTES {
-        return Err(Error::Model);
-    }
-    let data: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| Error::Model)?;
-    let models = data.as_array().ok_or(Error::Model)?;
-    if models.is_empty() || models.len() > MAX_ENCODINGS {
-        return Err(Error::Model);
-    }
-    let mut descriptors = Vec::new();
-    for model in models {
-        let rows = model
-            .as_object()
-            .and_then(|m| m.get("data"))
-            .and_then(|v| v.as_array())
-            .ok_or(Error::Model)?;
-        if rows.is_empty() {
-            return Err(Error::Model);
-        }
-        for row in rows {
-            if descriptors.len() >= MAX_ENCODINGS {
-                return Err(Error::Model);
-            }
-            let row = row.as_array().ok_or(Error::Model)?;
-            if row.len() != 128 {
-                return Err(Error::Model);
-            }
-            let mut descriptor = [0.0; 128];
-            for (out, value) in descriptor.iter_mut().zip(row) {
-                *out = value.as_f64().ok_or(Error::Model)?;
-                if !out.is_finite() {
-                    return Err(Error::Model);
-                }
-            }
-            descriptors.push(descriptor);
-        }
-    }
-    Ok(descriptors)
-}
+mod models;
+pub use models::parse_models;
 
 pub fn minimum_distance(candidate: &Descriptor, enrolled: &[Descriptor]) -> Option<f64> {
     if !candidate.iter().all(|x| x.is_finite()) || enrolled.is_empty() {
@@ -355,6 +318,49 @@ mod tests {
             assert!(parse_models(invalid).is_err());
         }
         assert!(parse_models(&vec![b' '; MAX_MODEL_BYTES + 1]).is_err());
+    }
+    #[test]
+    fn ambiguous_template_data_is_rejected() {
+        let row = serde_json::to_string(&vec![0.125; 128]).unwrap();
+        let duplicate = format!(r#"[{{"data":[{row}],"data":[{row}]}}]"#);
+        assert_eq!(parse_models(duplicate.as_bytes()), Err(Error::Model));
+    }
+    #[test]
+    fn template_streaming_preserves_values_and_record_order() {
+        let components = ["-0.0", "0.10000000000000002", "-1e-200", "3", "0.175"];
+        let values: Vec<_> = components.iter().copied().cycle().take(128).collect();
+        let row = format!("[{}]", values.join(","));
+        let second = serde_json::to_string(&vec![0.25; 128]).unwrap();
+        let input = format!(
+            r#"[{{"label":"one","data":[{row}],"meta":[{{"id":3}}]}},{{"data":[{second},{row}]}}]"#
+        );
+        let parsed = parse_models(input.as_bytes()).unwrap();
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[1], [0.25; 128]);
+        for actual in [&parsed[0], &parsed[2]] {
+            for (value, token) in actual.iter().zip(&values) {
+                let legacy: serde_json::Value = serde_json::from_str(token).unwrap();
+                assert_eq!(value.to_bits(), legacy.as_f64().unwrap().to_bits());
+            }
+        }
+        let overlong = format!(r#"[{{"data":[[{},0]]}}]"#, values.join(","));
+        assert!(parse_models(overlong.as_bytes()).is_err());
+        let extra = format!("{input} []");
+        assert!(parse_models(extra.as_bytes()).is_err());
+        let invalid_metadata = format!(r#"[{{"data":[{row}],"id":1e999}}]"#);
+        assert!(parse_models(invalid_metadata.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn template_count_is_bounded_across_records() {
+        let row = serde_json::to_string(&vec![0; 128]).unwrap();
+        let rows = vec![row.as_str(); MAX_ENCODINGS - 1].join(",");
+        let exact = format!(r#"[{{"data":[{row}]}},{{"data":[{rows}]}}]"#);
+        assert_eq!(parse_models(exact.as_bytes()).unwrap().len(), MAX_ENCODINGS);
+        let too_many = format!(r#"[{{"data":[{row}]}},{{"data":[{rows},{row}]}}]"#);
+        assert!(parse_models(too_many.as_bytes()).is_err());
+        let extra_group = format!(r#"[{{"data":[{rows},{row}]}},{{"data":[{row}]}}]"#);
+        assert!(parse_models(extra_group.as_bytes()).is_err());
     }
     #[test]
     fn zero_closest_cannot_be_bypassed_by_another_reference() {

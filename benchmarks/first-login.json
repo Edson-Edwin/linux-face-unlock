@@ -1,0 +1,30 @@
+{
+  "system": "Fedora 44 x86-64, SDDM, pam_howdy, laptop infrared camera",
+  "workload": "First successful face login on each boot. Monotonic journal timestamps. Only the current greeter emitted a face-request marker. No measurement of desktop rendering.",
+  "candidate_boot": {
+    "request_to_auth_ms": 2266.035,
+    "helper_start_to_auth_ms": 2253.869,
+    "auth_to_session_open_ms": 22.963,
+    "auth_to_session_launch_ms": 25.981
+  },
+  "previous_worker_boots": [
+    {
+      "request_to_auth_ms": null,
+      "helper_start_to_auth_ms": 634.41,
+      "auth_to_session_open_ms": 26.194,
+      "auth_to_session_launch_ms": 29.856
+    },
+    {
+      "request_to_auth_ms": null,
+      "helper_start_to_auth_ms": 623.719,
+      "auth_to_session_open_ms": 26.978,
+      "auth_to_session_launch_ms": 33.583
+    },
+    {
+      "request_to_auth_ms": null,
+      "helper_start_to_auth_ms": 625.397,
+      "auth_to_session_open_ms": 29.962,
+      "auth_to_session_launch_ms": 34.542
+    }
+  ]
+}

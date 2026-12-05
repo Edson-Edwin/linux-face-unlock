@@ -7,7 +7,7 @@ cd -- "$(dirname -- "$0")/.."
 root=$PWD
 distro=${1:?Usage: build-package.sh DISTRO VERSION}
 series=${2:?Usage: build-package.sh DISTRO VERSION}
-version=${FACELOCK_VERSION:-0.1.1}
+version=${FACELOCK_VERSION:-0.1.2}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $(uname -m) == x86_64 ]] ||
   { echo 'Expected a numeric x.y.z version and an x86-64 build host.' >&2; exit 2; }
 
