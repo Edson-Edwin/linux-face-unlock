@@ -1,4 +1,7 @@
 mod camera_binding;
+mod head_turn;
+mod model_server;
+mod protected_template;
 
 use howdy_native_controller::{Config, MAX_MODEL_BYTES, matches, parse_models, validate_username};
 use std::ffi::{CString, c_char, c_void};
@@ -188,8 +191,40 @@ impl Observation {
     }
 }
 
+fn engine_paths() -> Result<[std::path::PathBuf; 3], i32> {
+    let hog = match option_env!("FACE_HOG_PATH") {
+        Some(path) => path.into(),
+        None => std::env::current_exe()
+            .map_err(|_| 14)?
+            .parent()
+            .ok_or(14)?
+            .join("frontal_face_detector.dat"),
+    };
+    Ok([
+        hog,
+        Path::new(DLIB_DIR).join("shape_predictor_5_face_landmarks.dat"),
+        Path::new(DLIB_DIR).join("dlib_face_recognition_resnet_model_v1.dat"),
+    ])
+}
+
+fn load_engine(paths: &[std::path::PathBuf; 3]) -> Result<Engine, i32> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = |i: usize| CString::new(paths[i].as_os_str().as_bytes()).map_err(|_| 14);
+    let (hog, landmarks, encoder) = (path(0)?, path(1)?, path(2)?);
+    let engine =
+        Engine(unsafe { nf_engine_create(hog.as_ptr(), landmarks.as_ptr(), encoder.as_ptr()) });
+    if engine.0.is_null() {
+        Err(14)
+    } else {
+        Ok(engine)
+    }
+}
+
 fn run() -> Result<(), i32> {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() == 3 && args[1] == "--model-server" {
+        return model_server::serve(&args[2]).map_err(|_| 14);
+    }
     let mut timing = match args.get(3).map(String::as_str) {
         Some("--timings" | "--observe-temporal") if args.len() == 4 => Some(Timings::new()),
         None if args.len() == 3 => None,
@@ -203,10 +238,24 @@ fn run() -> Result<(), i32> {
     }
     guard(&args[2])?;
     validate_username(&args[1]).map_err(|_| 14)?;
+    if timing.is_none()
+        && let Some(result) = model_server::request(&args[1])
+    {
+        return result;
+    }
+    recognize(&args[1], &mut timing, &mut observation, None)
+}
+
+fn recognize(
+    user: &str,
+    timing: &mut Option<Timings>,
+    observation: &mut Option<Observation>,
+    inherited_engine: Option<&Engine>,
+) -> Result<(), i32> {
     let config_bytes = read_bounded(Path::new(CONFIG_PATH), 65536).map_err(|_| 14)?;
     let config =
         Config::parse(std::str::from_utf8(&config_bytes).map_err(|_| 14)?).map_err(|_| 14)?;
-    let model_path = Path::new(MODELS_DIR).join(format!("{}.dat", args[1]));
+    let model_path = Path::new(MODELS_DIR).join(format!("{user}.dat"));
     let model_bytes = read_bounded(&model_path, MAX_MODEL_BYTES).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             10
@@ -214,6 +263,10 @@ fn run() -> Result<(), i32> {
             14
         }
     })?;
+    let standalone = option_env!("FACE_BUILD_MODE") != Some("howdy");
+    let model_bytes =
+        protected_template::decode(model_bytes, user, config.require_tpm, standalone)?;
+    let mut gesture = config.require_head_turn.then(head_turn::HeadTurn::default);
     let models = parse_models(&model_bytes).map_err(|_| 10)?;
     drop(model_bytes);
     drop(config_bytes);
@@ -223,27 +276,6 @@ fn run() -> Result<(), i32> {
     if unsafe { nf_abi_version() } != 1 {
         return Err(14);
     }
-    // Bundle-relative standard detector lets the identical artifact be tested
-    // before installation. The installed bundle is administrator-owned.
-    let hog_path = match option_env!("FACE_HOG_PATH") {
-        Some(path) => std::path::PathBuf::from(path),
-        None => std::env::current_exe()
-            .map_err(|_| 14)?
-            .parent()
-            .ok_or(14)?
-            .join("frontal_face_detector.dat"),
-    };
-    let hog = c_string(&hog_path.to_string_lossy())?;
-    let landmarks = c_string(
-        &Path::new(DLIB_DIR)
-            .join("shape_predictor_5_face_landmarks.dat")
-            .to_string_lossy(),
-    )?;
-    let encoder = c_string(
-        &Path::new(DLIB_DIR)
-            .join("dlib_face_recognition_resnet_model_v1.dat")
-            .to_string_lossy(),
-    )?;
     // Start the sensor before model loading. The native layer checks the opened
     // device and discards warm-up frames before returning a frame for matching.
     let (device, binding) = if option_env!("FACE_BUILD_MODE") == Some("howdy") {
@@ -267,11 +299,14 @@ fn run() -> Result<(), i32> {
     if let Some(t) = timing.as_mut() {
         t.camera_us = Some(t.start.elapsed().as_micros());
     }
-    let engine =
-        Engine(unsafe { nf_engine_create(hog.as_ptr(), landmarks.as_ptr(), encoder.as_ptr()) });
-    if engine.0.is_null() {
-        return Err(14);
-    }
+    let local;
+    let engine = match inherited_engine {
+        Some(engine) => engine,
+        None => {
+            local = load_engine(&engine_paths()?)?;
+            &local
+        }
+    };
     if let Some(t) = timing.as_mut() {
         t.engine_us = Some(t.start.elapsed().as_micros());
     }
@@ -311,10 +346,13 @@ fn run() -> Result<(), i32> {
                 t.first_usable_us = Some(t.start.elapsed().as_micros());
             }
         }
-        if let Some(obs) = observation.as_mut()
-            && (result.flags != 0 || result.face_count == 0)
-        {
-            *obs = Observation::default();
+        if result.flags != 0 || result.face_count == 0 {
+            if let Some(obs) = observation.as_mut() {
+                *obs = Observation::default();
+            }
+            if let Some(gate) = gesture.as_mut() {
+                *gate = head_turn::HeadTurn::default();
+            }
         }
         if result.flags & 1 != 0 {
             continue;
@@ -342,11 +380,19 @@ fn run() -> Result<(), i32> {
                         }
                         return Err(16);
                     }
-                } else {
+                } else if gesture
+                    .as_mut()
+                    .is_none_or(|gate| gate.update(&face.landmarks, start.elapsed()))
+                {
                     return Ok(());
                 }
-            } else if let Some(obs) = observation.as_mut() {
-                *obs = Observation::default();
+            } else {
+                if let Some(obs) = observation.as_mut() {
+                    *obs = Observation::default();
+                }
+                if let Some(gate) = gesture.as_mut() {
+                    *gate = head_turn::HeadTurn::default();
+                }
             }
         }
     }

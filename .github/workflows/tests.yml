@@ -9,10 +9,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --locked --manifest-path controller/Cargo.toml --lib
       - run: cargo test --locked --manifest-path tools/fetch-weights/Cargo.toml
-      - run: python3 tests/test_enrollment.py
-      - run: python3 tests/test_first_login_report.py
-      - run: python3 tests/test_recognition_benchmark.py
-      - run: python3 tests/test_camera_binding.py
+      - run: python3 -m unittest discover -s tests -p 'test_*.py'
       - run: python3 cli/facelock --help
       - run: python3 tools/benchmark-recognition.py --help
       - run: sudo apt-get update && sudo apt-get install -y libpam0g-dev

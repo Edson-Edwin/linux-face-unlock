@@ -23,6 +23,8 @@ pub enum Error {
 #[derive(Debug, PartialEq)]
 pub struct Config {
     pub device: String,
+    pub require_tpm: bool,
+    pub require_head_turn: bool,
     pub width: i32,
     pub height: i32,
     pub fps: i32,
@@ -165,8 +167,27 @@ impl Config {
         {
             return Err(Error::Configuration);
         }
+        if values.keys().any(|key| {
+            key.starts_with("security.")
+                && key != "security.template_protection"
+                && key != "security.liveness"
+        }) {
+            return Err(Error::UnsupportedConfiguration);
+        }
+        let require_tpm = match get("security.template_protection", "plain").as_str() {
+            "plain" => false,
+            "tpm2" => true,
+            _ => return Err(Error::UnsupportedConfiguration),
+        };
+        let require_head_turn = match get("security.liveness", "off").as_str() {
+            "off" => false,
+            "head-turn" => true,
+            _ => return Err(Error::UnsupportedConfiguration),
+        };
         Ok(Self {
             device,
+            require_tpm,
+            require_head_turn,
             width,
             height,
             fps,
@@ -236,6 +257,24 @@ pub fn matches(candidate: &Descriptor, enrolled: &[Descriptor], threshold: f64) 
 mod tests {
     use super::*;
     const CONFIG: &str = "[core]\nuse_cnn=false\n[video]\ndevice_path=/dev/video2\ncertainty=3.5\ndark_threshold=100\n[rubberstamps]\nenabled=false\nstamp_rules=\n  nod 5s failsafe\n";
+
+    #[test]
+    fn standalone_security_policy_is_explicit() {
+        let config = Config::parse(CONFIG).unwrap();
+        assert!(!config.require_head_turn && !config.require_tpm);
+        let config = Config::parse(&format!(
+            "{CONFIG}[security]\nliveness=head-turn\ntemplate_protection=tpm2"
+        ))
+        .unwrap();
+        assert!(config.require_head_turn && config.require_tpm);
+        for invalid in [
+            "liveness=maybe",
+            "template_protection=auto",
+            "livenesss=head-turn",
+        ] {
+            assert!(Config::parse(&format!("{CONFIG}[security]\n{invalid}")).is_err());
+        }
+    }
 
     #[test]
     fn current_policy() {

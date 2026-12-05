@@ -1,0 +1,12 @@
+[Unit]
+Description=FaceLock %i model cache socket
+
+[Socket]
+ListenStream=/run/facelock-models-%i.sock
+SocketMode=0600
+SocketUser=root
+RemoveOnStop=yes
+Backlog=4
+
+[Install]
+WantedBy=sockets.target

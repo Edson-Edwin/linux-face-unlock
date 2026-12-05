@@ -49,10 +49,25 @@ static int lid_policy_allows(void) {
     return ok;
 }
 
-static int local_request(pam_handle_t *pamh) {
+static int local_request(pam_handle_t *pamh, int argc, const char **argv) {
+    const char *allowed_service = "facelock-local";
+    if (argc == 1) {
+        const char *choices[] = {"desktop=gdm-password", "desktop=kde", "desktop=hyprlock"};
+        int matched = 0;
+        for (size_t i = 0; i < sizeof(choices) / sizeof(*choices); ++i) {
+            if (!strcmp(argv[0], choices[i])) {
+                allowed_service = choices[i] + sizeof("desktop=") - 1;
+                matched = 1;
+                break;
+            }
+        }
+        if (!matched) return 0;
+    } else if (argc != 0) {
+        return 0;
+    }
     const void *service = NULL, *rhost = NULL;
     if (pam_get_item(pamh, PAM_SERVICE, &service) != PAM_SUCCESS ||
-        !service || strcmp(service, "facelock-local") != 0 ||
+        !service || strcmp(service, allowed_service) != 0 ||
         pam_get_item(pamh, PAM_RHOST, &rhost) != PAM_SUCCESS ||
         (rhost && *(const char *)rhost)) return 0;
     const char *markers[] = {"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SSHD_OPTS"};
@@ -65,8 +80,7 @@ static int local_request(pam_handle_t *pamh) {
 PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc,
                                    const char **argv) {
     (void)flags;
-    (void)argv;
-    if (argc || !local_request(pamh)) return PAM_AUTH_ERR;
+    if (!local_request(pamh, argc, argv)) return PAM_AUTH_ERR;
     const char *user = NULL;
     if (pam_get_user(pamh, &user, NULL) != PAM_SUCCESS || !user || !*user)
         return PAM_USER_UNKNOWN;

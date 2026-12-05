@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <cerrno>
 #include <cmath>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -157,6 +158,11 @@ int control(int fd, unsigned long request, void *arg) {
     return result;
 }
 struct Mapping { void* data = MAP_FAILED; size_t size = 0; };
+// The ordinary capture path never reads the diagnostic clock.
+using Clock = std::chrono::steady_clock;
+uint64_t elapsed_us(Clock::time_point from, Clock::time_point to) {
+    return std::chrono::duration_cast<std::chrono::microseconds>(to - from).count();
+}
 struct Camera {
     int fd = -1;
     bool streaming = false;
@@ -168,9 +174,17 @@ struct Camera {
         for (const auto& b : buffers) if (b.data != MAP_FAILED) munmap(b.data, b.size);
         if (fd >= 0) close(fd);
     }
-    void initialize(const char *path, int requested_width, int requested_height, int fps, const char *binding) {
+    void initialize(const char *path, int requested_width, int requested_height, int fps, const char *binding,
+                    nf_camera_timings *timing = nullptr) {
+        if (!path || !*path || (requested_width != -1 && (requested_width <= 0 || requested_width > 4096))
+            || (requested_height != -1 && (requested_height <= 0 || requested_height > 4096))
+            || fps < -1 || fps > 120)
+            throw std::runtime_error("invalid capture settings");
+        Clock::time_point begin, opened, configured;
+        if (timing) begin = Clock::now();
         fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) throw std::runtime_error("cannot open capture device");
+        if (timing) opened = Clock::now();
         if (binding) facelock::verify_camera_binding(fd, binding);
         v4l2_capability capability{};
         if (control(fd, VIDIOC_QUERYCAP, &capability) < 0) throw std::runtime_error("cannot query capture capabilities");
@@ -233,8 +247,14 @@ struct Camera {
                 throw std::runtime_error("cannot map capture buffer");
         }
         auto type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        if (timing) configured = Clock::now();
         if (control(fd, VIDIOC_STREAMON, &type) < 0) throw std::runtime_error("cannot start capture");
         streaming = true;
+        if (timing) {
+            timing->open_us = elapsed_us(begin, opened);
+            timing->configure_us = elapsed_us(opened, configured);
+            timing->stream_on_us = elapsed_us(configured, Clock::now());
+        }
     }
     bool dequeue(v4l2_buffer& buffer, bool wait) {
         if (wait) {
@@ -327,9 +347,6 @@ extern "C" int nf_process_grey(void *engine, const uint8_t *data, int width, int
 static void *open_camera(const char *device, int width, int height, int fps, const char *binding, bool wait_for_warmup) {
     last_error.clear();
     try {
-        if (!device || !*device || (width != -1 && (width <= 0 || width > 4096))
-            || (height != -1 && (height <= 0 || height > 4096)) || fps < -1 || fps > 120)
-            throw std::runtime_error("invalid capture settings");
         configure_opencv();
         auto camera = std::make_unique<Camera>();
         camera->initialize(device, width, height, fps, binding);
@@ -346,6 +363,34 @@ extern "C" void *nf_camera_start(const char *device, int width, int height, int 
     return open_camera(device, width, height, fps, binding, false);
 }
 extern "C" void nf_camera_destroy(void *camera) { delete static_cast<Camera*>(camera); }
+extern "C" int nf_camera_bench(const char *device, int width, int height, int fps,
+                               const char *binding, nf_camera_timings *output) {
+    if (!output) return -1;
+    *output = {};
+    last_error.clear();
+    try {
+        nf_camera_timings timing{};
+        Clock::time_point released;
+        {
+            Camera camera;
+            camera.initialize(device, width, height, fps, binding, &timing);
+            const auto started = Clock::now();
+            camera.warmup();
+            const auto warmed = Clock::now();
+            v4l2_buffer frame{};
+            camera.dequeue(frame, true);
+            camera.release(frame);
+            released = Clock::now();
+            timing.warmup_us = elapsed_us(started, warmed);
+            timing.fresh_frame_us = elapsed_us(warmed, released);
+        }
+        timing.close_us = elapsed_us(released, Clock::now());
+        *output = timing;
+        return 0;
+    } catch (const std::exception& e) { set_error(e.what()); }
+      catch (...) { set_error("camera timing failed"); }
+    return -1;
+}
 extern "C" int nf_camera_process(void *camera, void *engine, double max_height,
                                  double dark_threshold, nf_result *result) {
     last_error.clear();

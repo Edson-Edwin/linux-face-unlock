@@ -11,14 +11,13 @@ import pwd
 import re
 import resource
 import signal
-import subprocess
-import tempfile
 import time
 import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from camera_binding import read as load_camera_binding, CONFIRM
+from template_store import seal, write_record
 
 
 class Face(C.Structure):
@@ -76,11 +75,15 @@ def capture(bundle, weights, cfg, binding):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('user')
+    p.add_argument('--from-desktop', action='store_true', help='Authorize enrollment through the graphical setup dialog.')
     args = p.parse_args()
     if os.geteuid() or not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9._-]*', args.user):
         p.error('Administrator authorization and a local user name are required.')
     account = pwd.getpwnam(args.user)
-    if account.pw_uid == 0 or not os.isatty(0):
+    desktop = args.from_desktop and os.environ.get('PKEXEC_UID') == str(account.pw_uid)
+    if args.from_desktop and not desktop:
+        p.error('Graphical enrollment must be authorized by the selected user through PolicyKit.')
+    if account.pw_uid == 0 or (not desktop and not os.isatty(0)):
         p.error('Enroll a non-root user in a local interactive terminal.')
     bundle = Path(__file__).resolve().parent
     meta = json.loads((bundle / 'paths.json').read_text())
@@ -91,6 +94,9 @@ def main():
         p.error('An enrollment already exists. It has been preserved.')
     cfg = configparser.ConfigParser()
     cfg.read(meta['config'])
+    protection = cfg.get('security', 'template_protection', fallback='plain').strip()
+    if protection not in ('plain', 'tpm2'):
+        p.error('Unknown template protection policy.')
     if cfg.getboolean('core', 'disabled', fallback=False):
         p.error('FaceLock is disabled.')
     try:
@@ -100,19 +106,18 @@ def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if C.CDLL(None).prctl(4, 0, 0, 0, 0):
         p.error('Unable to disable process dumping.')
-    if input(f'Create a face template for {args.user}? Look at the IR camera and type yes: ') != 'yes':
+    if not desktop and input(f'Create a face template for {args.user}? Look at the IR camera and type yes: ') != 'yes':
         raise SystemExit('Cancelled.')
     signal.alarm(25)
     values = capture(bundle, Path(meta['weights']), cfg['video'], binding)
     signal.alarm(0)
-    with tempfile.NamedTemporaryFile(dir=dest.parent) as f:
-        f.write(json.dumps([{'data': [values]}]).encode())
-        f.flush()
-        os.fsync(f.fileno())
-        # An unprivileged locker can read only its own template. The account
-        # cannot replace it or grant additional access to the root-owned file.
-        subprocess.run(['/usr/bin/setfacl', '-m', f'u:{account.pw_uid}:r--', f.name], check=True)
-        os.link(f.name, dest)
+    data = json.dumps([{'data': [values]}]).encode()
+    if protection == 'tpm2':
+        try:
+            data = seal(data, account.pw_uid)
+        except (ValueError, RuntimeError) as exc:
+            p.error(str(exc))
+    write_record(dest, data, account.pw_uid)
     print('Enrolled. Run facelock try to verify recognition.')
 
 

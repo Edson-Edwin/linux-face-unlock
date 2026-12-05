@@ -112,6 +112,24 @@ class StorageTests(unittest.TestCase):
         capture.assert_not_called()
         self.assertEqual(self.dest.read_bytes(), b'existing')
 
+    def test_gui_enrollment_must_match_pkexec_initiator(self):
+        capture = self.enrollment()
+        sys.argv.append('--from-desktop')
+        with patch.dict(os.environ, {'PKEXEC_UID': '1002'}), self.assertRaises(SystemExit):
+            enroll.main()
+        capture.assert_not_called()
+        with patch.dict(os.environ, {'PKEXEC_UID': '1001'}), patch.object(os, 'isatty', return_value=False), \
+             patch('builtins.input', side_effect=AssertionError), patch.object(subprocess, 'run'):
+            enroll.main()
+        self.assertTrue(self.dest.exists())
+
+    def test_required_sealing_error_never_creates_plaintext(self):
+        self.enrollment()
+        self.config.write_text('[security]\ntemplate_protection=tpm2\n[video]\ndevice_path=/dev/video99\n')
+        with patch.object(enroll, 'seal', side_effect=RuntimeError('No TPM')), self.assertRaises(SystemExit):
+            enroll.main()
+        self.assertEqual(list(self.models.iterdir()), [])
+
     def test_acl_failure_cleans_temporary_enrollment(self):
         self.enrollment()
         acl = self.mock(subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'setfacl'))
@@ -173,6 +191,14 @@ class StorageTests(unittest.TestCase):
             setup.main()
             trust.assert_called_once_with(self.config)
         self.assertEqual(self.config.read_bytes(), b'operator config')
+
+    def test_security_settings_preserve_other_sections_and_comments(self):
+        original = '# preserve\n[video]\ndevice_path=/dev/video99\n[security]\nliveness = off\n[core]\ndisabled=false\n'
+        self.config.write_text(original)
+        with patch.object(setup, 'trusted_file'):
+            setup.update_security(self.config, {'liveness':'head-turn', 'template_protection':'tpm2'})
+            setup.update_security(self.config, {'liveness':'off'})
+        self.assertEqual(self.config.read_text(), original.replace('liveness = off', 'liveness=off\ntemplate_protection=tpm2'))
 
     def test_config_symlink_rejected(self):
         self.configure()

@@ -1,6 +1,8 @@
 #!/usr/bin/python3 -I
 """Initialize a standalone FaceLock installation from checksum-pinned weights."""
 import argparse
+import configparser
+import fcntl
 from contextlib import nullcontext
 import hashlib
 import json
@@ -78,19 +80,84 @@ def install_weight(source_dir, dest, size, digest):
     return True
 
 
+def update_security(config, settings):
+    """Preserve unrelated text and serialize concurrent security setting changes."""
+    directory = os.open(config.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        trusted_file(config)
+        info = config.stat()
+        if info.st_size > 65536:
+            raise ValueError('Configuration exceeds the worker size limit.')
+        lines = config.read_text().splitlines(keepends=True)
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string(''.join(lines))
+        if any(s.lower() == 'security' and s != 'security' for s in parser.sections()):
+            raise ValueError('Expected a lowercase [security] section.')
+        start = next((i+1 for i, line in enumerate(lines) if line.strip() == '[security]'), None)
+        if start is None:
+            if lines and not lines[-1].endswith('\n'):
+                lines[-1] += '\n'
+            lines.append('[security]\n')
+            start = len(lines)
+        end = next((i for i in range(start, len(lines)) if lines[i].strip().startswith('[')), len(lines))
+        updates = dict(settings)
+        for i in range(start, end):
+            match = re.match(r'^\s*([A-Za-z_]+)\s*[:=]', lines[i])
+            key = match.group(1).lower() if match else None
+            if key in updates:
+                lines[i] = f'{key}={updates.pop(key)}\n'
+        if updates and end and not lines[end-1].endswith('\n'):
+            lines[end-1] += '\n'
+        lines[end:end] = [f'{k}={v}\n' for k, v in updates.items()]
+        data = ''.join(lines).encode()
+        if len(data) > 65536:
+            raise ValueError('Updated configuration exceeds the worker size limit.')
+        with tempfile.NamedTemporaryFile(dir=config.parent, delete=False) as staged:
+            name = Path(staged.name)
+            try:
+                staged.write(data)
+                staged.flush()
+                os.fchown(staged.fileno(), info.st_uid, info.st_gid)
+                os.fchmod(staged.fileno(), stat.S_IMODE(info.st_mode))
+                os.fsync(staged.fileno())
+                os.replace(name, config)
+            finally:
+                name.unlink(missing_ok=True)
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--camera', required=True, help='/dev/videoN infrared device')
+    p.add_argument('--camera', help='/dev/videoN infrared device')
     p.add_argument('--weights-from', type=Path)
     p.add_argument('--confirm-ir', action='store_true',
                    help='Confirm this physical camera is the infrared sensor and bind its identity.')
+    p.add_argument('--liveness', choices=['off', 'head-turn'], help='Require a center-turn-center gesture on each face login.')
+    p.add_argument('--template-protection', choices=['plain', 'tpm2'],
+                   help='Require TPM-protected enrollments. Convert existing accounts with facelock protect first.')
     args = p.parse_args()
     if os.geteuid() != 0:
         p.error('Run the installed setup helper with sudo.')
     meta = json.loads(Path(__file__).with_name('paths.json').read_text())
     if meta['mode'] != 'standalone':
         p.error('Use Howdy to configure this compatibility build.')
-    if not re.fullmatch(r'/dev/video[0-9]+', args.camera) or not stat.S_ISCHR(os.stat(args.camera).st_mode):
+    settings = {key: value for key, value in [('liveness', args.liveness),
+                                              ('template_protection', args.template_protection)] if value}
+    if settings:
+        if args.camera or args.confirm_ir or args.weights_from:
+            p.error('Run camera setup separately from security settings.')
+        config = Path(meta['config'])
+        try:
+            trusted_directory(config.parent, 0o755)
+            update_security(config, settings)
+        except (OSError, ValueError, configparser.Error) as exc:
+            p.error(str(exc))
+        print('Security settings saved.')
+        return
+    if not args.camera or not re.fullmatch(r'/dev/video[0-9]+', args.camera) or not stat.S_ISCHR(os.stat(args.camera).st_mode):
         p.error('Select a V4L2 video character device.')
     config, models, weights = (Path(meta[k]) for k in ('config', 'models', 'weights'))
     if args.weights_from is None and (not args.confirm_ir or not config.exists()):

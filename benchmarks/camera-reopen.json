@@ -1,0 +1,11 @@
+{
+  "source_base": "c8f13131aee693edf040dfef6eb931dd8d02c448",
+  "environment": "Fedora 44, x86-64, laptop IR sensor, Howdy compatibility camera settings",
+  "workload": "Three consecutive open, stream, discard warmup backlog, dequeue and release one fresh frame, then close cycles. This desktop was already running. No model was loaded and no face was compared.",
+  "unit": "milliseconds",
+  "runs": [
+    {"open": 0.010, "configure": 106.791, "stream_on": 0.491, "warmup": 104.078, "fresh_frame": 67.995, "close": 1.973},
+    {"open": 0.021, "configure": 1.698, "stream_on": 0.484, "warmup": 104.136, "fresh_frame": 64.004, "close": 2.019},
+    {"open": 0.017, "configure": 1.687, "stream_on": 0.495, "warmup": 104.104, "fresh_frame": 64.009, "close": 2.006}
+  ]
+}

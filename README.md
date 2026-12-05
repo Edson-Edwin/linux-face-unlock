@@ -4,6 +4,44 @@ FaceLock is an open-source infrared face unlock tool for Linux, released under t
 
 FaceLock starts the infrared camera while loading the recognition models, processes grayscale frames and rejects frames containing multiple faces. Enrollment loading has a size limit and rejects duplicate descriptor fields.
 
+## Desktop setup in 0.2.0
+
+Install the package for your distribution, then open **FaceLock Setup** from your application menu or run `facelock gui`. The GTK 4 window opens on demand. It guides you through camera confirmation, enrollment, testing, and integration with GNOME/GDM, KDE Plasma's screen locker, or Hyprland's hyprlock. The GUI requires GTK 4 and Python GObject bindings. The CLI works independently.
+
+Run `facelock desktop gnome`, `facelock desktop kde`, or `facelock desktop hyprland` to inspect the local PAM service. Enabling an adapter is an explicit administrator action. Distributions that generate their authentication policy or include a shared stack need manual placement at the existing password decision. SDDM login and the KDE or Hyprland screen locker are separate integrations. [Desktop setup and recovery](integration/desktops.md)
+
+### Choose when recognition models stay in memory
+
+| Standalone execution profile | Between requests | When to choose it |
+|---|---|---|
+| `facelock mode oneshot` (default) | The recognition worker exits and releases its allocations. | Lowest idle RAM. |
+| `facelock mode ondemand` | Systemd starts the model service on its first request. It releases its public models after 30 idle seconds. | Closely spaced requests with idle memory returned afterward. |
+| `facelock mode persistent` | A service retains the public recognition models and waits for requests. | Avoid repeated model loading for privileged local PAM clients. |
+
+Run `facelock mode status` to inspect the units. A cached request still opens the camera, loads the current account's enrollment, and makes a fresh decision in a disposable child. Non-root callers and Howdy compatibility workers run one-shot. The optional services require systemd, Linux pidfds, and a native build that stays single-threaded during model loading. Source installs include the units with `./install.sh --pam`. Switch to one-shot before removing the model services.
+
+On Fedora 44 with real model weights, the persistent service held 50.1 MiB RSS and the warm on-demand service held 50.0 MiB RSS. Both recorded zero process CPU ticks in a one-second idle sample. The on-demand process exited after 30.08 idle seconds. These measurements cover model retention. Camera recognition latency under each profile still needs a same-hardware test. [Model service measurements](benchmarks/model-cache.json)
+
+### Measure your camera
+
+Run `facelock bench camera-reopen --attempts 3` from your desktop account. It opens the configured sensor, discards frames and reports device open, configuration, stream start, warm-up, first fresh frame wait and close in milliseconds. It does not run inference. On one already-running Fedora laptop, configuration took 106.8 ms on the first cycle and about 1.7 ms on the next two. Warm-up took about 104 ms on all three. Boot login has additional costs. [Sensor measurements](benchmarks/camera-reopen.json)
+
+### Optional enrollment and motion policies
+
+In standalone mode, `facelock protect` converts the current account's enrollment to a TPM-backed systemd credential after verifying a round trip. The credential depends on the machine's TPM, host secret, account and PCR 7 state. Losing that state can require re-enrollment. Systemd 256 or later and a usable TPM 2.0 are required. Non-root decryption also needs the systemd credential broker. Test from the intended locker before requiring protected records. Keep a working password method.
+
+Use `facelock setup --liveness head-turn` to enable the gesture. After protecting the enrolled accounts and verifying access, use `facelock setup --template-protection tpm2` to require sealed templates. The graphical setup exposes these settings too.
+
+The following optional keys belong in the existing `[security]` section of the administrator-owned config (create the section if absent). Select each policy separately as needed.
+
+```ini
+[security]
+template_protection=tpm2
+liveness=head-turn
+```
+
+The storage policy requires a sealed record. The motion policy asks the enrolled user to face forward, turn to either side, and face forward again while recognition continues to match. It adds deliberate movement and latency. Its resistance to presentation attacks has not been established. Both policies are off by default.
+
 ## What changed
 
 | Feature | Howdy | Current FaceLock |
@@ -86,7 +124,7 @@ Run `./build.sh --howdy` before installation. The worker reads Howdy's existing 
 | `FACE_MODELS_DIR` | `/usr/local/etc/howdy/models` |
 | `FACE_DLIB_DIR` | `/usr/local/share/dlib-data` |
 
-Both modes support GREY infrared capture and HOG matching. CNN detection, active gesture checks, manual exposure and MJPEG capture are outside this release's supported configuration. Enabled unsupported security checks deny authentication. If your current policy requires them, keep that implementation.
+Both modes support GREY infrared capture and HOG matching. The head-turn check is available in standalone mode. Howdy compatibility mode rejects configurations that require Howdy rubberstamps. CNN detection, manual exposure and MJPEG capture are outside this release's supported configuration.
 
 ## Verify the implementation
 

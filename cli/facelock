@@ -8,6 +8,7 @@ import platform
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -62,6 +63,25 @@ def administrator_command(command):
     if os.geteuid() != 0:
         command = ['/usr/bin/sudo', '--', *command]
     os.execv(command[0], command)
+
+
+def enrollment_protection(path, policy):
+    from template_store import MAGIC, MAX_MODEL_BYTES, is_tpm_credential
+
+    if policy not in ('plain', 'tpm2'):
+        return False, 'Unknown template protection setting.'
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb', buffering=0) as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_MODEL_BYTES:
+            return False, 'Unexpected enrollment file type or size.'
+        if source.read(len(MAGIC)) == MAGIC:
+            if not is_tpm_credential(source.read(24)):
+                return False, 'Unrecognized TPM credential header.'
+            return True, 'TPM credential header detected. Run facelock try to verify recognition and unsealing.'
+        if policy == 'tpm2':
+            return False, 'TPM protection is required. Convert this enrollment with facelock protect.'
+        return True, 'Unsealed enrollment permitted by the current policy.'
 
 
 def doctor(args):
@@ -122,7 +142,15 @@ def doctor(args):
         check(name, (weights / name).is_file() and os.access(weights / name, os.R_OK))
     try:
         enrollment = models / (login_user() + '.dat')
-        check('Enrollment readable by this account', enrollment.is_file() and os.access(enrollment, os.R_OK))
+        readable = enrollment.is_file() and os.access(enrollment, os.R_OK)
+        check('Enrollment readable by this account', readable)
+        if readable and mode == 'standalone':
+            try:
+                policy = settings.get('security', 'template_protection', fallback='plain').strip()
+                ok, detail = enrollment_protection(enrollment, policy)
+                check('Enrollment protection policy', ok, detail)
+            except (ImportError, OSError) as error:
+                check('Enrollment protection policy', False, type(error).__name__)
     except (KeyError, ValueError, OSError):
         check('Current user enrollment', False, 'Run from the enrolled account.')
     check('Installed frontal face detector', (BUNDLE / 'frontal_face_detector.dat').is_file())
@@ -147,6 +175,21 @@ def main():
     commands.add_parser('enroll', help='Enroll your account using the installed build mode.')
     commands.add_parser('enroll-howdy', help='Enroll with Howdy on a Howdy-mode installation.')
     commands.add_parser('try', help='Try the installed recognizer once with your camera.')
+    commands.add_parser('gui', help='Open graphical setup for this desktop session.')
+    desktop = commands.add_parser('desktop', help='Inspect the local desktop PAM integration.')
+    desktop.add_argument('profile', nargs='?', choices=('gnome', 'kde', 'hyprland'),
+                         help='Default to the current desktop; use hyprland for hyprlock.')
+    changes = desktop.add_mutually_exclusive_group()
+    changes.add_argument('--enable', action='store_true', help='Opt in at a service-local password decision.')
+    changes.add_argument('--disable', action='store_true', help='Restore the service from the managed backup.')
+    execution = commands.add_parser('mode', help='Inspect or select the standalone recognition mode.')
+    execution.add_argument('profile', nargs='?', default='status',
+                           choices=('status', 'oneshot', 'ondemand', 'persistent'))
+    commands.add_parser('protect', help='Protect your standalone enrollment with the TPM.')
+    bench = commands.add_parser('bench', help='Measure the camera without enrolling or matching.')
+    actions = bench.add_subparsers(dest='benchmark', required=True)
+    camera = actions.add_parser('camera-reopen', help='Time camera startup and frame delivery.')
+    camera.add_argument('--attempts', type=int, default=5, help='Number of camera opens to measure.')
     if sys.argv[1:2] == ['setup']:
         mode, _ = installed_paths()
         if mode != 'standalone':
@@ -161,7 +204,48 @@ def main():
     args = parser.parse_args()
     if args.command == 'doctor':
         return doctor(args)
+    if args.command == 'mode':
+        if args.profile == 'status':
+            sys.dont_write_bytecode = True
+            sys.path.insert(0, str(BUNDLE))
+            import execution_mode
+            return execution_mode.status()
+        mode, _ = installed_paths()
+        if mode != 'standalone':
+            raise ValueError('Execution mode selection requires a standalone installation.')
+        administrator_command(['/usr/bin/python3', '-I', str(BUNDLE / 'execution_mode.py'), args.profile])
+    if args.command in ('gui', 'desktop', 'bench'):
+        if os.getuid() == 0 or os.getuid() != os.geteuid():
+            raise ValueError('Run desktop tools and benchmarks from your normal user account.')
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(BUNDLE))
+        mode, defaults = installed_paths()
+        if args.command == 'bench':
+            import camera_bench
+            return camera_bench.run(BUNDLE, mode, Path(defaults['config']), args.attempts)
+        import desktop_setup
+        if args.command == 'gui':
+            return desktop_setup.run(Path(__file__).resolve(), BUNDLE, mode, BUNDLE / 'desktops.md')
+        profile = args.profile or desktop_setup.current_profile()
+        if not profile:
+            raise ValueError('Choose a desktop: facelock desktop gnome, kde, or hyprland.')
+        if args.enable or args.disable:
+            if not args.profile:
+                raise ValueError('Choose the desktop explicitly when changing its PAM service.')
+            helper = BUNDLE / 'desktop_policy.py'
+            administrator_command(['/usr/bin/python3', '-I', str(helper), profile,
+                                   'enable' if args.enable else 'disable'])
+        print(desktop_setup.profile_report(profile, BUNDLE))
+        return 0
     user = login_user()
+    if args.command == 'protect':
+        mode, _ = installed_paths()
+        if mode != 'standalone':
+            raise ValueError('TPM template protection requires the standalone installation.')
+        helper = BUNDLE / 'protect.py'
+        if not helper.is_file():
+            raise ValueError('Install the standalone FaceLock bundle before protecting enrollment.')
+        administrator_command(['/usr/bin/python3', '-I', str(helper), user])
     if args.command in ('enroll', 'enroll-howdy'):
         mode, _ = installed_paths()
         if mode == 'standalone':

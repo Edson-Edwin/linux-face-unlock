@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=FaceLock Setup
+Comment=Configure infrared face recognition and check desktop integration
+Icon=preferences-system
+Exec=facelock gui
+TryExec=facelock
+Terminal=false
+Categories=Settings;Security;
+Keywords=face;infrared;login;unlock;camera;
+StartupNotify=true

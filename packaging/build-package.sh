@@ -7,7 +7,7 @@ cd -- "$(dirname -- "$0")/.."
 root=$PWD
 distro=${1:?Usage: build-package.sh DISTRO VERSION}
 series=${2:?Usage: build-package.sh DISTRO VERSION}
-version=${FACELOCK_VERSION:-0.1.2}
+version=${FACELOCK_VERSION:-0.2.0}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $(uname -m) == x86_64 ]] ||
   { echo 'Expected a numeric x.y.z version and an x86-64 build host.' >&2; exit 2; }
 
@@ -31,12 +31,18 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 stage=$work/stage
 bundle=$stage/usr/lib/facelock
-release=$root/release
+release=${FACELOCK_ARTIFACT_DIR:-$root/release}
 mkdir -p "$bundle" "$stage/usr/bin" "$stage/etc/pam.d" "$release"
+for unit in integration/systemd/facelock-models@.{socket,service}; do
+    install -Dm0644 "$unit" "$stage/usr/lib/systemd/system/${unit##*/}"
+done
 install -m 0755 dist/recognize "$bundle/"
 install -m 0644 dist/frontal_face_detector.dat dist/paths.json dist/libfacefast_native.so "$bundle/"
-install -m 0755 enrollment/{setup,enroll}.py "$bundle/"
-install -m 0644 enrollment/camera_binding.py "$bundle/"
+install -m0755 integration/systemd/stop-modes.sh "$bundle/stop-modes"
+install -Dm0644 desktop/org.facelock.Setup.desktop "$stage/usr/share/applications/org.facelock.Setup.desktop"
+install -m 0644 desktop/{desktop_setup,desktop_policy}.py integration/restore-desktops.py integration/desktops.md tools/{camera_bench,execution_mode}.py "$bundle/"
+install -m 0755 enrollment/{setup,enroll,protect}.py "$bundle/"
+install -m 0644 enrollment/{camera_binding,template_store}.py "$bundle/"
 sed 's|/usr/local/libexec/facelock|/usr/lib/facelock|g' cli/facelock > "$stage/usr/bin/facelock"
 chmod 0755 "$stage/usr/bin/facelock"
 install -m 0755 dist/facelock-fetch-weights "$stage/usr/bin/"
@@ -76,10 +82,19 @@ Section: utils
 Priority: optional
 Maintainer: FaceLock maintainers <226702932+Edson-Edwin@users.noreply.github.com>
 Depends: $deps, curl, bzip2, python3, sudo, acl, ca-certificates, v4l-utils, libpam-runtime
+Recommends: python3-gi, gir1.2-gtk-4.0
 Homepage: https://github.com/Edson-Edwin/linux-face-unlock
 Description: On-demand infrared face recognition for local Linux screen lockers
  Includes standalone enrollment and an isolated Linux-PAM service.
 CONTROL
+    cat > "$stage/DEBIAN/prerm" <<'SCRIPT'
+#!/bin/sh
+set -e
+if [ "$1" = remove ]; then
+    /usr/bin/python3 -I /usr/lib/facelock/restore-desktops.py && /usr/lib/facelock/stop-modes
+fi
+SCRIPT
+    chmod 0755 "$stage/DEBIAN/prerm"
     dpkg-deb --root-owner-group --build "$stage" "$release/facelock-$distro-$series-amd64.deb"
     ;;
 fedora)
@@ -95,6 +110,8 @@ License: BSL-1.0
 URL: https://github.com/Edson-Edwin/linux-face-unlock
 Source0: files.tar.gz
 BuildArch: x86_64
+Recommends: python3-gobject
+Recommends: gtk4
 Requires: /usr/bin/curl, bzip2, python3, sudo, acl, ca-certificates, v4l-utils, pam, authselect
 %global debug_package %{nil}
 
@@ -109,15 +126,23 @@ Standalone face enrollment and recognition with an isolated PAM service.
 mkdir -p %{buildroot}
 tar -xzf %{SOURCE0} -C %{buildroot}
 
+%preun
+if [ "\$1" -eq 0 ]; then
+    /usr/bin/python3 -I /usr/lib/facelock/restore-desktops.py && /usr/lib/facelock/stop-modes
+fi
+
 %files
 /usr/bin/facelock
 /usr/bin/facelock-fetch-weights
 /usr/lib/facelock
 /etc/pam.d/facelock-local
+/usr/share/applications/org.facelock.Setup.desktop
+/usr/lib/systemd/system/facelock-models@.service
+/usr/lib/systemd/system/facelock-models@.socket
 %license /usr/share/licenses/facelock
 %doc /usr/share/doc/facelock
 SPEC
-    rpmbuild -bb --define "_tmppath $work" --define "_topdir $work/rpm" "$work/facelock.spec"
+    rpmbuild -bb --define "_buildhost localhost" --define "_tmppath $work" --define "_topdir $work/rpm" "$work/facelock.spec"
     install -m0644 "$work"/rpm/RPMS/x86_64/facelock-*.rpm "$release/facelock-fedora-$series-x86_64.rpm"
     ;;
 arch)
@@ -149,14 +174,21 @@ size = $(du -sb "$stage" | cut -f1)
 arch = x86_64
 license = BSL-1.0
 license = Apache-2.0
+optdepend = python-gobject: graphical setup
+optdepend = gtk4: graphical setup
 INFO
     for dep in curl bzip2 python sudo acl ca-certificates v4l-utils pam pambase glibc libgcc libstdc++ zlib; do
         echo "depend = $dep" >> "$stage/.PKGINFO"
     done
+    cat > "$stage/.INSTALL" <<'SCRIPT'
+pre_remove() {
+    /usr/bin/python3 -I /usr/lib/facelock/restore-desktops.py && /usr/lib/facelock/stop-modes
+}
+SCRIPT
     (cd "$stage" && bsdtar --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,sha256' \
-       --uid 0 --gid 0 -czf "$work/mtree" .PKGINFO etc usr)
+       --uid 0 --gid 0 -czf "$work/mtree" .PKGINFO .INSTALL etc usr)
     mv "$work/mtree" "$stage/.MTREE"
     (cd "$stage" && bsdtar --uid 0 --gid 0 --uname root --gname root --zstd \
-        -cf "$release/facelock-arch-x86_64.pkg.tar.zst" .PKGINFO .MTREE etc usr)
+        -cf "$release/facelock-arch-x86_64.pkg.tar.zst" .PKGINFO .INSTALL .MTREE etc usr)
     ;;
 esac

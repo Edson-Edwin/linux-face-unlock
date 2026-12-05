@@ -1,0 +1,22 @@
+[Unit]
+Description=FaceLock %i public inference model cache
+Requires=facelock-models@%i.socket
+After=facelock-models@%i.socket
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=15s
+ExecStart=/usr/lib/facelock/recognize --model-server %i
+Sockets=facelock-models@%i.socket
+Environment=OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+LimitCORE=0
+UMask=0077
+TimeoutStopSec=3s
+
+[Install]
+WantedBy=multi-user.target

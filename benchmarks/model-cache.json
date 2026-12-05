@@ -1,0 +1,24 @@
+{
+  "base_revision": "c8f13131aee693edf040dfef6eb931dd8d02c448",
+  "environment": "Fedora 44 x86-64, systemd 259, native release build, dlib 20.0.1 and OpenCV 4.13.0; one OpenMP/OpenBLAS thread",
+  "workload": "Two separate real-weight systemd-socket-activate runs in a private namespace, one per profile. Measured the waiting model server after synthetic missing-enrollment/disabled-configuration requests, using /proc/smaps_rollup and the process user + system CPU counters.",
+  "units": {
+    "rss_kib": "resident set, KiB",
+    "pss_kib": "proportional set, KiB",
+    "cpu_ticks": "process CPU scheduler ticks over a one-second idle sample",
+    "ticks_per_second": 100
+  },
+  "persistent": {
+    "rss_kib": 51256,
+    "pss_kib": 45886,
+    "cpu_ticks": 0
+  },
+  "ondemand_while_warm": {
+    "rss_kib": 51152,
+    "pss_kib": 45788,
+    "cpu_ticks": 0,
+    "observed_idle_exit_seconds": 30.08
+  },
+  "default_oneshot": "No FaceLock worker between requests. On-demand also releases its server when the idle timeout expires.",
+  "limits": "These observations measure public model retention, not camera startup, CPU per recognition, desktop rendering or live unlock reliability. The client selects caching for root standalone requests only."
+}

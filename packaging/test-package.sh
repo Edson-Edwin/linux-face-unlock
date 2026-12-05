@@ -76,6 +76,13 @@ for tool in /usr/bin/curl /usr/bin/bzip2; do
 done
 facelock-fetch-weights --help >/dev/null
 facelock --help >/dev/null
+facelock gui --help >/dev/null
+facelock desktop --help >/dev/null
+facelock bench camera-reopen --help >/dev/null
+grep -Fxq /usr/share/applications/org.facelock.Setup.desktop "$tmp/files" || fail "missing desktop launcher"
+for helper in camera_bench.py desktop_setup.py; do
+    grep -Fxq "$bundle/$helper" "$tmp/files" || fail "missing $helper"
+done
 facelock setup --help | grep -F -- '--confirm-ir' >/dev/null || fail "missing camera confirmation option"
 status=0
 facelock doctor > "$tmp/doctor" || status=$?
@@ -109,6 +116,20 @@ printf '[video]\ndevice_path=/dev/null\n' > "$config"
 printf 'synthetic preservation marker\n' > "$enrollment"
 chmod 0600 "$enrollment"
 sha256sum "$config" "$enrollment" > "$tmp/user.sha256"
+# A simple local service explicitly opted in by its administrator must be
+# restored on final removal. Only create this fixture on a fresh image.
+fixture_service=/etc/pam.d/hyprlock
+[[ ! -e "$fixture_service" ]] || fail "expected fresh test image without hyprlock"
+printf 'auth sufficient pam_unix.so\n' > "$fixture_service"
+sha256sum "$fixture_service" > "$tmp/prior-policy.sha256"
+python3 -I "$bundle/desktop_policy.py" hyprland enable
+grep -Fq 'desktop=hyprlock' "$fixture_service" || fail "desktop opt-in missing"
+edited_service=/etc/pam.d/kde
+[[ ! -e "$edited_service" ]] || fail "expected fresh test image without KScreenLocker"
+printf 'auth sufficient pam_unix.so\n' > "$edited_service"
+python3 -I "$bundle/desktop_policy.py" kde enable
+printf '# administrator-edited test policy\n' >> "$edited_service"
+sha256sum "$edited_service" > "$tmp/edited-policy.sha256"
 case $distro in
     fedora) dnf reinstall -y "$package" ;;
     ubuntu|debian) apt-get install -y --reinstall "$package" ;;
@@ -122,6 +143,10 @@ case $distro in
     arch) pacman -R --noconfirm facelock ;;
 esac
 if installed; then fail "still registered as installed"; fi
+sha256sum -c "$tmp/prior-policy.sha256" || fail "managed desktop policy survived removal"
+[[ ! -f /var/backups/facelock-desktop/hyprlock ]] || fail "stale managed desktop backup"
+sha256sum -c "$tmp/edited-policy.sha256" || fail "administrator edit overwritten"
+[[ -f /var/backups/facelock-desktop/kde ]] || fail "lost backup for edited policy"
 while IFS= read -r path; do
     [[ ! -e $path && ! -L $path ]] || fail "package file survived removal: $path"
 done < "$tmp/files"

@@ -49,6 +49,12 @@ void *nf_camera_open(const char *device, int width, int height, int fps);
 // process call discards the warmup backlog. A null binding selects compatibility mode.
 void *nf_camera_start(const char *device, int width, int height, int fps, const char *binding);
 void nf_camera_destroy(void *camera);
+// Diagnostic durations in microseconds. Captures and discards without loading models.
+typedef struct nf_camera_timings {
+    uint64_t open_us, configure_us, stream_on_us, warmup_us, fresh_frame_us, close_us;
+} nf_camera_timings;
+int nf_camera_bench(const char *device, int width, int height, int fps, const char *binding,
+                    nf_camera_timings *output);
 int nf_camera_process(void *camera, void *engine, double max_height,
                       double dark_threshold, nf_result *result);
 // Thread-local generic error text; never contains face data or model contents.

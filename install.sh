@@ -36,7 +36,17 @@ lib = Path("usr/local/libexec/facelock")
 service = Path("etc/pam.d/facelock-local")
 manifest_name = lib / ".installation.json"
 files = {
+    Path("usr/local/bin/facelock-fetch-weights"): ("dist/facelock-fetch-weights", 0o755),
     Path("usr/local/bin/facelock"): ("cli/facelock", 0o755),
+    Path("usr/local/share/applications/org.facelock.Setup.desktop"): ("desktop/org.facelock.Setup.desktop", 0o644),
+    lib / "desktops.md": ("integration/desktops.md", 0o644),
+    lib / "restore-desktops.py": ("integration/restore-desktops.py", 0o644),
+    lib / "desktop_policy.py": ("desktop/desktop_policy.py", 0o644),
+    lib / "desktop_setup.py": ("desktop/desktop_setup.py", 0o644),
+    lib / "template_store.py": ("enrollment/template_store.py", 0o644),
+    lib / "protect.py": ("enrollment/protect.py", 0o755),
+    lib / "execution_mode.py": ("tools/execution_mode.py", 0o644),
+    lib / "camera_bench.py": ("tools/camera_bench.py", 0o644),
     lib / "recognize": ("dist/recognize", 0o755),
     lib / "frontal_face_detector.dat": ("dist/frontal_face_detector.dat", 0o644),
     lib / "paths.json": ("dist/paths.json", 0o644),
@@ -45,8 +55,10 @@ files = {
     lib / "enroll.py": ("enrollment/enroll.py", 0o755),
     lib / "libfacefast_native.so": ("dist/libfacefast_native.so", 0o644),
 }
+units = [Path("usr/local/lib/systemd/system") / ("facelock-models@." + ext)
+         for ext in ("socket", "service")]
 module = lib / "pam_facelock.so"
-allowed = {str(k) for k in [*files, service, module]}
+allowed = {str(k) for k in [*files, service, module, *units]}
 os.umask(0o022)
 
 def check_directory(path):
@@ -127,10 +139,15 @@ if not args.uninstall:
             sys.exit(f"Missing {source}. Build the release with ./build.sh before installing.")
         wanted[dest_path] = source.read_bytes(), mode
     if args.pam:
-        account = next((p for p in ("password-auth", "common-account")
-                        if (root / "etc/pam.d" / p).is_file()), None)
+        standalone = json.loads(wanted[lib / "paths.json"][0])["mode"] == "standalone"
+        if standalone:
+            for unit in units:
+                template = (Path("integration/systemd") / unit.name).read_text()
+                wanted[unit] = template.replace("/usr/lib/facelock/", "/usr/local/libexec/facelock/").encode(), 0o644
+        account = next((p for p in ("password-auth", "common-account", "system-local-login")
+                        if any((root / base / p).is_file() for base in ("etc/pam.d", "usr/lib/pam.d"))), None)
         if not account:
-            sys.exit("No Fedora password-auth or Debian common-account policy found.")
+            sys.exit("No supported local PAM account policy found.")
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "pam_facelock.so"
             subprocess.run(["cc", "-Wall", "-Wextra", "-O2", "-fPIC", "-shared",
@@ -151,6 +168,10 @@ else:
     # Deactivate the service before removing the software that implements it.
     wanted = {p: None for p in [service, *before] if p in before}
 
+if args.uninstall and live and lib / "restore-desktops.py" in before:
+    subprocess.run(["/usr/bin/python3", "-I", str(root / lib / "restore-desktops.py")], check=True)
+if args.uninstall and live and any(unit in before for unit in units):
+    subprocess.run(["/usr/bin/sh", "integration/systemd/stop-modes.sh"], check=True)
 changed = []
 restorecon = shutil.which("restorecon") if live else None
 try:
