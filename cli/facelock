@@ -89,6 +89,19 @@ def doctor(args):
     except (OSError, configparser.Error):
         check('Readable configuration with video.device_path', False,
               'Check your build paths and configuration.')
+    if mode == 'standalone':
+        # The installed bundle is administrator-owned and Python runs isolated.
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(BUNDLE))
+        try:
+            import camera_binding
+            bound_path, expected = camera_binding.read(config)
+            camera = Path(bound_path)
+            check('Confirmed physical infrared camera', camera_binding.probe(BUNDLE, camera) == expected,
+                  'Reconfirm the sensor after a camera replacement.')
+        except (ImportError, AttributeError, OSError, ValueError):
+            check('Confirmed physical infrared camera', False,
+                  'Run facelock setup --camera /dev/videoN --confirm-ir after identifying the IR sensor.')
     if camera and str(camera).startswith('/dev/') and camera.is_char_device():
         tool = system_program('v4l2-ctl')
         if tool:

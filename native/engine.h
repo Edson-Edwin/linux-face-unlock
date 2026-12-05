@@ -8,6 +8,8 @@ extern "C" {
 #define NF_MAX_FACES 16
 #define NF_BLACK_FRAME 1u
 #define NF_DARK_FRAME 2u
+// Multiple faces: the count is available and every descriptor is cleared.
+#define NF_AMBIGUOUS_FRAME 4u
 
 typedef struct nf_face {
     int32_t left, top, right, bottom;
@@ -29,6 +31,10 @@ void nf_engine_destroy(void *engine);
 int nf_process_bgr(void *engine, const uint8_t *data, int width, int height,
                    size_t stride, double max_height, double dark_threshold,
                    nf_result *result);
+// Contiguous or padded single-channel GREY frame, same path as V4L2 capture.
+int nf_process_grey(void *engine, const uint8_t *data, int width, int height,
+                    size_t stride, double max_height, double dark_threshold,
+                    nf_result *result);
 // Parity-only seam; same preprocessing called by nf_process_bgr. Output arrays
 // are caller-owned. No persistent copy is retained; capacities are in bytes.
 int nf_preprocess_bgr(const uint8_t *data, int width, int height, size_t stride,
@@ -39,6 +45,9 @@ int nf_preprocess_bgr(const uint8_t *data, int width, int height, size_t stride,
 // current supported size; fps -1 selects highest enumerated discrete rate.
 // Unsupported format/configuration fails, never silently changes recognition.
 void *nf_camera_open(const char *device, int width, int height, int fps);
+// Checks a supplied binding on the opened device before stream-on. The first
+// process call discards the warmup backlog. A null binding selects compatibility mode.
+void *nf_camera_start(const char *device, int width, int height, int fps, const char *binding);
 void nf_camera_destroy(void *camera);
 int nf_camera_process(void *camera, void *engine, double max_height,
                       double dark_threshold, nf_result *result);

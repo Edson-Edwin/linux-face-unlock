@@ -76,12 +76,14 @@ for tool in /usr/bin/curl /usr/bin/bzip2; do
 done
 facelock-fetch-weights --help >/dev/null
 facelock --help >/dev/null
-facelock setup --help >/dev/null
+facelock setup --help | grep -F -- '--confirm-ir' >/dev/null || fail "missing camera confirmation option"
 status=0
 facelock doctor > "$tmp/doctor" || status=$?
 cat "$tmp/doctor"
 [[ $status == 1 ]] || fail "expected doctor to report missing camera and enrollment"
 grep -Fq 'OK  Installed recognizer and runtime libraries' "$tmp/doctor" || fail "recognizer is unusable"
+[[ ! -e "$bundle/__pycache__" ]] || fail "running packaged helpers left an untracked bytecode cache"
+grep -Fq 'CHECK  Confirmed physical infrared camera' "$tmp/doctor" || fail "missing standalone camera-binding diagnosis"
 grep -Fq 'OK  Native enrollment library' "$tmp/doctor" || fail "missing enrollment library"
 for file in recognize pam_facelock.so libfacefast_native.so; do
     [[ -f "$bundle/$file" ]] || fail "missing $file"

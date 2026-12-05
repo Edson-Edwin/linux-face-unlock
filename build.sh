@@ -19,6 +19,7 @@ case "$#" in
     *) echo 'Usage: ./build.sh [--howdy]' >&2; exit 2 ;;
 esac
 
+export FACE_BUILD_MODE="$mode"
 if [[ $mode == standalone ]]; then
     export FACE_CONFIG=/etc/facelock/config.ini
     export FACE_MODELS_DIR=/var/lib/facelock/models

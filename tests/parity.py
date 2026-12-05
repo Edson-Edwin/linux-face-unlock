@@ -38,6 +38,7 @@ def bind(library):
     array = np.ctypeslib.ndpointer(dtype=np.uint8, flags='C_CONTIGUOUS')
     lib.nf_process_bgr.argtypes = [C.c_void_p, array, C.c_int, C.c_int, C.c_size_t,
                                   C.c_double, C.c_double, C.POINTER(Result)]
+    lib.nf_process_grey.argtypes = lib.nf_process_bgr.argtypes
     lib.nf_preprocess_bgr.argtypes = [array, C.c_int, C.c_int, C.c_size_t,
                                      C.c_double, C.c_double, array, C.c_size_t,
                                      array, C.c_size_t, C.POINTER(Result)]
@@ -65,7 +66,7 @@ def main():
     predictor = dlib.shape_predictor(str(weights / 'shape_predictor_5_face_landmarks.dat'))
     encoder = dlib.face_recognition_model_v1(str(weights / 'dlib_face_recognition_resnet_model_v1.dat'))
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-    summary = dict(frames=0, faces=0, live_faces=0, max_descriptor_delta=0.0,
+    summary = dict(frames=0, faces=0, live_faces=0, ambiguous_ir=0, single_face_ir=0, max_descriptor_delta=0.0,
                    max_distance_delta=0.0, pixel_mismatches=0, detection_mismatches=0,
                    landmark_mismatches=0, decision_mismatches=0, bounded_rejections=0)
 
@@ -95,6 +96,25 @@ def main():
         result = Result()
         rc = lib.nf_process_bgr(native, frame, frame.shape[1], frame.shape[0], frame.strides[0],
                                 320, threshold, C.byref(result))
+        if np.array_equal(frame[:, :, 0], frame[:, :, 1]) and np.array_equal(frame[:, :, 1], frame[:, :, 2]):
+            # A camera can pad every row. Include non-pixel sentinel bytes and
+            # compare the exact path used by capture to the BGR reference.
+            height, width = frame.shape[:2]
+            raw = np.full((height, width + 7), 91, dtype=np.uint8)
+            raw[:, :width] = frame[:, :, 0]
+            ir = Result()
+            ir_rc = lib.nf_process_grey(native, raw, width, height, raw.strides[0],
+                                        320, threshold, C.byref(ir))
+            assert ir_rc == rc, 'GREY frame status differs'
+            assert (ir.face_count, ir.flags, ir.height, ir.width, ir.darkness) == (
+                result.face_count, (4 if 1 < result.face_count <= 16 else result.flags),
+                result.height, result.width, result.darkness)
+            if len(boxes) <= 1:
+                assert bytes(ir) == bytes(result), 'GREY single-face descriptor or bounds differ'
+                summary['single_face_ir'] += ir.face_count
+            else:
+                assert not any(bytes(ir.faces)), 'ambiguous GREY frames must omit descriptors'
+                summary['ambiguous_ir'] += int(ir.flags == 4)
         if len(boxes) > 16:
             assert rc != 0 and result.face_count == 0, 'overflow must fail closed'
             summary['bounded_rejections'] += 1
@@ -154,6 +174,7 @@ def main():
             finally:
                 camera.release()
             assert summary['live_faces'] > 0, 'No live face observed; parity is inconclusive'
+        assert summary['single_face_ir'] > 0 and summary['ambiguous_ir'] > 0, 'Missing single- or multi-face GREY coverage'
         assert summary['faces'] > 0, 'No reference faces exercised'
     finally:
         lib.nf_engine_destroy(native)

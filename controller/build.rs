@@ -4,6 +4,7 @@ fn main() {
     for key in [
         "FACE_NATIVE_DIR",
         "FACE_CONFIG",
+        "FACE_BUILD_MODE",
         "FACE_MODELS_DIR",
         "FACE_DLIB_DIR",
         "FACE_HOG_PATH",

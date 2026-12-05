@@ -7,6 +7,7 @@ The module requires the service name `facelock-local`, an empty PAM remote host,
 ## Prepare
 
 1. Build FaceLock and test recognition directly as described in the [main README](../README.md).
+   For a standalone build from this branch, run `facelock doctor` and look for **OK  Confirmed physical infrared camera**. After an upgrade or camera replacement, identify the IR device and run `facelock setup --camera /dev/videoN --confirm-ir`. Howdy compatibility builds use the device configured in Howdy.
 2. Confirm your locker allows a **separate face authentication service** and supports password recovery. Keep a working password session open while testing. The installer detects the host's Fedora `password-auth` or Debian `common-account` account policy. Applications that enforce account restrictions must call `pam_acct_mgmt` as well as `pam_authenticate`.
 3. Use trusted, administrator-managed paths for the recognizer, HOG detector, configuration, weights, and enrollment directory. An account capable of replacing another user's enrollment file or the recognizer can affect that user's authentication. Preserve the file permissions required by your locker and enrollment backend.
 4. You need a C compiler and Linux-PAM development headers (`pam-devel` on Fedora or `libpam0g-dev` on Debian). The optional checks need Python 3 and a Linux-PAM version with `pam_start_confdir`. They use a temporary service, an imitation recognizer, and synthetic lid states.

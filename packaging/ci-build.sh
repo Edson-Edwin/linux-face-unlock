@@ -44,4 +44,5 @@ rustc --version
 cargo --version
 ./build.sh
 cargo test --locked --manifest-path controller/Cargo.toml --lib
+cargo test --locked --manifest-path controller/Cargo.toml --features native --bin howdy-native
 packaging/build-package.sh "$distro" "$version"

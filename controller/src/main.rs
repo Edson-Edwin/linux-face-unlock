@@ -1,3 +1,5 @@
+mod camera_binding;
+
 use howdy_native_controller::{Config, MAX_MODEL_BYTES, matches, parse_models, validate_username};
 use std::ffi::{CString, c_char, c_void};
 use std::fs::File;
@@ -46,7 +48,13 @@ unsafe extern "C" {
         encoder: *const c_char,
     ) -> *mut c_void;
     fn nf_engine_destroy(engine: *mut c_void);
-    fn nf_camera_open(device: *const c_char, width: i32, height: i32, fps: i32) -> *mut c_void;
+    fn nf_camera_start(
+        device: *const c_char,
+        width: i32,
+        height: i32,
+        fps: i32,
+        binding: *const c_char,
+    ) -> *mut c_void;
     fn nf_camera_destroy(camera: *mut c_void);
     fn nf_camera_process(
         camera: *mut c_void,
@@ -120,10 +128,76 @@ fn guard(expected_parent: &str) -> Result<(), i32> {
     Ok(())
 }
 
+// Only the opt-in benchmark requests these milestones. The PAM path emits none.
+struct Timings {
+    start: Instant,
+    camera_us: Option<u128>,
+    engine_us: Option<u128>,
+    first_frame_us: Option<u128>,
+    first_usable_us: Option<u128>,
+    frames: u32,
+    temporal_consistent: Option<bool>,
+}
+
+impl Timings {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            camera_us: None,
+            engine_us: None,
+            first_frame_us: None,
+            first_usable_us: None,
+            frames: 0,
+            temporal_consistent: None,
+        }
+    }
+}
+
+impl Drop for Timings {
+    fn drop(&mut self) {
+        println!(
+            "{}",
+            serde_json::json!({
+                "version": 1, "camera_started_us": self.camera_us, "models_ready_us": self.engine_us,
+                "first_frame_processed_us": self.first_frame_us, "first_usable_processed_us": self.first_usable_us,
+                "completed_us": self.start.elapsed().as_micros(), "frames": self.frames, "temporal_consistent": self.temporal_consistent
+            })
+        );
+    }
+}
+
+// Collect three consecutive single-face matches to the same enrolled subject.
+// Reject exact repeated descriptors. Variation alone cannot establish liveness.
+#[derive(Default)]
+struct Observation {
+    previous: Option<[f64; 128]>,
+    consecutive: u8,
+}
+
+impl Observation {
+    fn push(&mut self, descriptor: &[f64; 128], threshold: f64) -> bool {
+        let consistent = self
+            .previous
+            .as_ref()
+            .is_some_and(|previous| matches(descriptor, std::slice::from_ref(previous), threshold));
+        self.consecutive = if consistent { self.consecutive + 1 } else { 1 };
+        self.previous = Some(*descriptor);
+        self.consecutive >= 3
+    }
+}
+
 fn run() -> Result<(), i32> {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() != 3 {
-        return Err(14);
+    let mut timing = match args.get(3).map(String::as_str) {
+        Some("--timings" | "--observe-temporal") if args.len() == 4 => Some(Timings::new()),
+        None if args.len() == 3 => None,
+        _ => return Err(14),
+    };
+    // Diagnostic-only experiment: even a completed observation never returns PAM success.
+    let mut observation =
+        (args.get(3).map(String::as_str) == Some("--observe-temporal")).then(Observation::default);
+    if let Some(t) = timing.as_mut() {
+        t.temporal_consistent = observation.as_ref().map(|_| false);
     }
     guard(&args[2])?;
     validate_username(&args[1]).map_err(|_| 14)?;
@@ -168,16 +242,36 @@ fn run() -> Result<(), i32> {
             .join("dlib_face_recognition_resnet_model_v1.dat")
             .to_string_lossy(),
     )?;
+    // Start the sensor before model loading. The native layer checks the opened
+    // device and discards warm-up frames before returning a frame for matching.
+    let (device, binding) = if option_env!("FACE_BUILD_MODE") == Some("howdy") {
+        (c_string(&config.device)?, None)
+    } else {
+        let (device, binding) = camera_binding::load(Path::new(CONFIG_PATH)).map_err(|_| 14)?;
+        (device, Some(binding))
+    };
+    let camera = Camera(unsafe {
+        nf_camera_start(
+            device.as_ptr(),
+            config.width,
+            config.height,
+            config.fps,
+            binding.as_ref().map_or(std::ptr::null(), |id| id.as_ptr()),
+        )
+    });
+    if camera.0.is_null() {
+        return Err(14);
+    }
+    if let Some(t) = timing.as_mut() {
+        t.camera_us = Some(t.start.elapsed().as_micros());
+    }
     let engine =
         Engine(unsafe { nf_engine_create(hog.as_ptr(), landmarks.as_ptr(), encoder.as_ptr()) });
     if engine.0.is_null() {
         return Err(14);
     }
-    let device = c_string(&config.device)?;
-    let camera =
-        Camera(unsafe { nf_camera_open(device.as_ptr(), config.width, config.height, config.fps) });
-    if camera.0.is_null() {
-        return Err(14);
+    if let Some(t) = timing.as_mut() {
+        t.engine_us = Some(t.start.elapsed().as_micros());
     }
     let start = Instant::now();
     let timeout = Duration::from_secs(config.timeout_seconds as u64);
@@ -198,7 +292,7 @@ fn run() -> Result<(), i32> {
             )
         };
         if status != 0
-            || result.face_count > 16
+            || result.face_count > 1
             || result.flags & !3 != 0
             || !result.darkness.is_finite()
         {
@@ -206,6 +300,19 @@ fn run() -> Result<(), i32> {
         }
         if start.elapsed() > timeout {
             return Err(if valid_frames == dark_frames { 13 } else { 11 });
+        }
+        if let Some(t) = timing.as_mut() {
+            t.frames += 1;
+            t.first_frame_us
+                .get_or_insert_with(|| t.start.elapsed().as_micros());
+            if result.flags == 0 && t.first_usable_us.is_none() {
+                t.first_usable_us = Some(t.start.elapsed().as_micros());
+            }
+        }
+        if let Some(obs) = observation.as_mut()
+            && (result.flags != 0 || result.face_count == 0)
+        {
+            *obs = Observation::default();
         }
         if result.flags & 1 != 0 {
             continue;
@@ -223,7 +330,18 @@ fn run() -> Result<(), i32> {
                 return Err(14);
             }
             if matches(&face.descriptor, &models, config.threshold) {
-                return Ok(());
+                if let Some(obs) = observation.as_mut() {
+                    if obs.push(&face.descriptor, config.threshold) {
+                        if let Some(t) = timing.as_mut() {
+                            t.temporal_consistent = Some(true);
+                        }
+                        return Err(16);
+                    }
+                } else {
+                    return Ok(());
+                }
+            } else if let Some(obs) = observation.as_mut() {
+                *obs = Observation::default();
             }
         }
     }
@@ -232,6 +350,7 @@ fn run() -> Result<(), i32> {
 fn main() {
     let code = match run() {
         Ok(()) => 0,
+        Err(16) => 16, // Completed a diagnostic observation, never authentication.
         Err(code) => {
             // No captured images, embeddings, usernames, paths or passwords in logs.
             eprintln!("Native face recognition did not authenticate (code {code}).");
@@ -246,6 +365,20 @@ fn main() {
 
 #[cfg(test)]
 mod guard_tests {
+    #[test]
+    fn diagnostic_requires_three_distinct_consistent_matches() {
+        let mut obs = super::Observation::default();
+        let mut frame = [0.0; 128];
+        assert!(!obs.push(&frame, 0.35));
+        assert!(!obs.push(&frame, 0.35));
+        frame[0] += 0.01;
+        assert!(!obs.push(&frame, 0.35));
+        frame[0] += 0.01;
+        assert!(obs.push(&frame, 0.35));
+        frame[0] += 0.36;
+        assert!(!obs.push(&frame, 0.35));
+    }
+
     #[test]
     fn guard_disables_dumpability_before_data_loading() {
         super::guard(&unsafe { libc::getppid() }.to_string()).unwrap();

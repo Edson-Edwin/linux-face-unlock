@@ -37,7 +37,7 @@ class CaptureTests(unittest.TestCase):
         lib = MagicMock()
         lib.nf_abi_version.return_value = 1
         lib.nf_engine_create.return_value = 1
-        lib.nf_camera_open.return_value = 2
+        lib.nf_camera_start.return_value = 2
         frames = iter(frames)
 
         def process(_camera, _engine, _height, _dark, out):
@@ -51,7 +51,8 @@ class CaptureTests(unittest.TestCase):
         self.addCleanup(lib.nf_engine_destroy.assert_called_once_with, 1)
         self.addCleanup(lib.nf_camera_destroy.assert_called_once_with, 2)
         with patch.object(enroll.C, 'CDLL', return_value=lib):
-            return enroll.capture(Path('/fixture'), Path('/fixture/weights'), cfg['video'])
+            binding = ('/dev/v4l/by-path/test-video-index0', 'fixture-id')
+            return enroll.capture(Path('/fixture'), Path('/fixture/weights'), cfg['video'], binding)
 
     def test_multiple_faces_refused(self):
         with self.assertRaisesRegex(SystemExit, 'Multiple faces'):
@@ -93,6 +94,7 @@ class StorageTests(unittest.TestCase):
         return self.stack.enter_context(patch.object(obj, key, *args, **kwargs))
 
     def enrollment(self):
+        self.mock(enroll, 'load_camera_binding', return_value=('/dev/v4l/by-path/test-video-index0', 'fixture-id'))
         self.mock(sys, 'argv', ['enroll', 'fixture'])
         self.mock(enroll.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=1001))
         self.mock(os, 'isatty', return_value=True)
@@ -136,7 +138,7 @@ class StorageTests(unittest.TestCase):
         source.mkdir()
         payload = b'synthetic reference weights'
         (source / 'model.dat').write_bytes(payload)
-        self.mock(setup, 'WEIGHTS', {'model.dat': hashlib.sha256(payload).hexdigest()})
+        self.mock(setup, 'WEIGHTS', {'model.dat': (len(payload), hashlib.sha256(payload).hexdigest())})
         self.mock(sys, 'argv', ['setup', '--camera', '/dev/video99', '--weights-from', str(source)])
         # Production requires root-owned destination parents. This fixture uses
         # privately created directories and a simulated character device.
@@ -177,6 +179,41 @@ class StorageTests(unittest.TestCase):
         self.config.symlink_to(self.root / 'missing')
         with self.assertRaises(SystemExit):
             setup.main()
+
+    def test_weight_verification_streams_and_preserves_published_bytes(self):
+        source = self.configure()
+        payload = bytes(range(256)) * 600
+        dest = self.weights / 'model.dat'
+        model = source / dest.name
+        expected = hashlib.sha256(payload).hexdigest()
+        for bad in [payload[:-1], payload + b'x', payload[:-1] + b'x']:
+            model.write_bytes(bad)
+            self.assertFalse(setup.install_weight(source, dest, len(payload), expected))
+            self.assertEqual(list(self.weights.iterdir()), [])
+        model.write_bytes(payload)
+        self.assertTrue(setup.install_weight(source, dest, len(payload), expected))
+        self.assertEqual(dest.read_bytes(), payload)
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o644)
+        model.unlink()
+        with patch.object(setup, 'trusted_file'), patch.object(tempfile, 'NamedTemporaryFile',
+                                                              side_effect=AssertionError):
+            self.assertTrue(setup.install_weight(source, dest, len(payload), expected))
+            dest.write_bytes(b'x' * len(payload))
+            self.assertFalse(setup.install_weight(source, dest, len(payload), expected))
+            self.assertEqual(dest.read_bytes(), b'x' * len(payload))
+
+    def test_weight_install_preserves_concurrent_destination(self):
+        source = self.configure()
+        dest = self.weights / 'model.dat'
+        payload = (source / dest.name).read_bytes()
+        real_link = os.link
+        def publish_competitor(staged, path):
+            path.write_bytes(b'other writer')
+            real_link(staged, path)
+        with patch.object(os, 'link', side_effect=publish_competitor), self.assertRaises(FileExistsError):
+            setup.install_weight(source, dest, len(payload), hashlib.sha256(payload).hexdigest())
+        self.assertEqual(dest.read_bytes(), b'other writer')
+        self.assertEqual(list(self.weights.iterdir()), [dest])
 
 
 if __name__ == '__main__':

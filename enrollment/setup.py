@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Initialize a standalone FaceLock installation from checksum-pinned weights."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -8,11 +9,18 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+import sys
+
+# Isolated Python omits the script directory. Bundle files are administrator-owned.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import camera_binding
 
 WEIGHTS = {
-    'shape_predictor_5_face_landmarks.dat': 'c4b1e9804792707d3a405c2c16a80a20269e6675021f64a41d30fffafbc41888',
-    'dlib_face_recognition_resnet_model_v1.dat': '55533b28a95800a551ba546ba62fe69625c7e95a7061c338adffead08719da30',
+    'shape_predictor_5_face_landmarks.dat': (9_150_489, 'c4b1e9804792707d3a405c2c16a80a20269e6675021f64a41d30fffafbc41888'),
+    'dlib_face_recognition_resnet_model_v1.dat': (22_466_066, '55533b28a95800a551ba546ba62fe69625c7e95a7061c338adffead08719da30'),
 }
+CHUNK_SIZE = 64 * 1024
 
 
 def trusted_directory(path, mode):
@@ -32,19 +40,50 @@ def trusted_file(path):
         raise SystemExit(f'Expected an administrator-controlled file: {path}')
 
 
-def put_once(path, data, mode):
-    with tempfile.NamedTemporaryFile(dir=path.parent) as f:
-        f.write(data)
-        f.flush()
-        os.fchmod(f.fileno(), mode)
-        os.fsync(f.fileno())
-        os.link(f.name, path)
+def publish_once(staged, path):
+    staged.flush()
+    os.fchmod(staged.fileno(), 0o644)
+    os.fsync(staged.fileno())
+    os.link(staged.name, path)
+
+
+def install_weight(source_dir, dest, size, digest):
+    existing = dest.exists() or dest.is_symlink()
+    if existing:
+        trusted_file(dest)
+    src = dest if existing else source_dir / dest.name
+    # A caller-supplied FIFO must not block the privileged setup process.
+    fd = os.open(src, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb', buffering=0) as source:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+            return False
+        staging = nullcontext(None) if existing else tempfile.NamedTemporaryFile(dir=dest.parent)
+        with staging as staged:
+            hasher = hashlib.sha256()
+            buffer = memoryview(bytearray(CHUNK_SIZE))
+            total = 0
+            while count := source.readinto(buffer):
+                total += count
+                if total > size:
+                    return False
+                chunk = buffer[:count]
+                hasher.update(chunk)
+                if staged is not None:
+                    staged.write(chunk)
+            if total != size or hasher.hexdigest() != digest:
+                return False
+            if staged is not None:
+                publish_once(staged, dest)
+    return True
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--camera', required=True, help='/dev/videoN infrared device')
-    p.add_argument('--weights-from', required=True, type=Path)
+    p.add_argument('--weights-from', type=Path)
+    p.add_argument('--confirm-ir', action='store_true',
+                   help='Confirm this physical camera is the infrared sensor and bind its identity.')
     args = p.parse_args()
     if os.geteuid() != 0:
         p.error('Run the installed setup helper with sudo.')
@@ -54,26 +93,31 @@ def main():
     if not re.fullmatch(r'/dev/video[0-9]+', args.camera) or not stat.S_ISCHR(os.stat(args.camera).st_mode):
         p.error('Select a V4L2 video character device.')
     config, models, weights = (Path(meta[k]) for k in ('config', 'models', 'weights'))
+    if args.weights_from is None and (not args.confirm_ir or not config.exists()):
+        p.error('--weights-from is required for initial setup.')
     for path, mode in [(config.parent, 0o755), (weights, 0o755), (models, 0o711)]:
         trusted_directory(path, mode)
     if config.exists() or config.is_symlink():
         trusted_file(config)
-    for name, expected in WEIGHTS.items():
-        dest = weights / name
-        if dest.exists() or dest.is_symlink():
-            trusted_file(dest)
-        src = dest if dest.exists() else args.weights_from / name
-        with src.open('rb') as f:
-            data = f.read(32 * 1024 * 1024 + 1)
-        if hashlib.sha256(data).hexdigest() != expected:
-            p.error(f'Unexpected model checksum: {name}')
-        if not dest.exists():
-            put_once(dest, data, 0o644)
-    if config.exists():
-        print('Verified weights. Keeping existing configuration.')
-    else:
-        put_once(config, f'[core]\ndisabled=false\nuse_cnn=false\n[video]\ndevice_path={args.camera}\ndevice_fps=-1\ncertainty=3.5\ntimeout=4\nmax_height=320\ndark_threshold=60\n[rubberstamps]\nenabled=false\n'.encode(), 0o644)
-        print('Configured FaceLock. Run facelock enroll from your local user session.')
+    if args.weights_from is not None:
+        for name, (size, digest) in WEIGHTS.items():
+            if not install_weight(args.weights_from, weights / name, size, digest):
+                p.error(f'Unexpected model checksum: {name}')
+        if config.exists():
+            print('Verified weights. Keeping existing configuration.')
+        else:
+            with tempfile.NamedTemporaryFile(dir=config.parent) as staged:
+                staged.write(f'[core]\ndisabled=false\nuse_cnn=false\n[video]\ndevice_path={args.camera}\ndevice_fps=-1\ncertainty=3.5\ntimeout=4\nmax_height=320\ndark_threshold=60\n[rubberstamps]\nenabled=false\n'.encode())
+                publish_once(staged, config)
+            print('Configured FaceLock.')
+    if args.confirm_ir:
+        try:
+            camera_binding.confirm(config, Path(__file__).resolve().parent, args.camera)
+        except (OSError, ValueError, AttributeError) as exc:
+            p.error(str(exc))
+        print('Infrared camera confirmed.')
+    elif not config.with_name('camera.binding').exists():
+        print(camera_binding.CONFIRM)
 
 
 if __name__ == '__main__':

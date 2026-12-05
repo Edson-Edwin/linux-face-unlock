@@ -1,0 +1,112 @@
+{
+  "base_commit": "8526ff17fd4b5a879154c81005ccb9266f449069",
+  "scope": "Developer comparison, Fedora 44 x86-64; release worker and development worker built for Howdy compatibility, same camera/config/enrollment. Five pairs alternating order; direct worker startup through exit, warm file caches. No login, reboot, PAM timing or population accuracy evaluation. Later ambiguous-frame flag changes are outside this live sample.",
+  "results": {
+    "baseline": {
+      "binary_sha256": "88bf42fefcdaf41eccd5286702af9163913047f5ec486792d378ee1330694e8b",
+      "attempts": 5,
+      "recognized": 5,
+      "wall_ms": {
+        "median": 518.197,
+        "range": [
+          494.786,
+          623.733
+        ]
+      },
+      "cpu_ms": {
+        "median": 340.327,
+        "range": [
+          321.399,
+          361.816
+        ]
+      },
+      "peak_mib": {
+        "median": 63.09,
+        "range": [
+          63.047,
+          63.25
+        ]
+      }
+    },
+    "candidate": {
+      "binary_sha256": "dbae1402150e84cdb74a3c30b75881b5539d288e2444c9019eca5725d910aa8d",
+      "attempts": 5,
+      "recognized": 5,
+      "wall_ms": {
+        "median": 367.481,
+        "range": [
+          362.103,
+          421.328
+        ]
+      },
+      "cpu_ms": {
+        "median": 328.245,
+        "range": [
+          310.695,
+          398.269
+        ]
+      },
+      "peak_mib": {
+        "median": 62.547,
+        "range": [
+          62.094,
+          62.668
+        ]
+      }
+    }
+  },
+  "hardware_checks": {
+    "standalone": "Metadata-only confirmation on the configured camera; no standalone enrollment or live login performed.",
+    "scope": "No cold boot or tail-latency conclusions from the five-pair live sample."
+  },
+  "setup": {
+    "workload": "Unprivileged setup harness, actual model bytes and filesystem writes, simulated administrator/camera checks. Warm caches, median of 24 fresh processes per case.",
+    "fresh": {
+      "baseline": {
+        "wall_ms": 61.51,
+        "cpu_ms": 61.14,
+        "peak_mib": 49.69
+      },
+      "candidate": {
+        "wall_ms": 48.13,
+        "cpu_ms": 47.85,
+        "peak_mib": 19.62
+      }
+    },
+    "verified_existing": {
+      "baseline": {
+        "wall_ms": 52.35,
+        "cpu_ms": 52.08,
+        "peak_mib": 49.61
+      },
+      "candidate": {
+        "wall_ms": 40.64,
+        "cpu_ms": 40.42,
+        "peak_mib": 19.39
+      }
+    }
+  },
+  "fixture_checks": {
+    "scope": "100 alternated processing samples per implementation, preloaded engines; no camera. A pinned-core repeat of the single-face public portrait showed essentially unchanged median and p95 processing cost.",
+    "pinned_portrait_wall_ms": {
+      "baseline": {
+        "median": 90.863,
+        "p95": 92.544
+      },
+      "candidate": {
+        "median": 90.887,
+        "p95": 92.557
+      }
+    },
+    "unpinned_portrait_wall_ms": {
+      "baseline": {
+        "median": 101.429,
+        "p95": 133.175
+      },
+      "candidate": {
+        "median": 91.09,
+        "p95": 143.937
+      }
+    }
+  }
+}

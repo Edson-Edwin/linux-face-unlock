@@ -1,5 +1,6 @@
 // Network type adapted from dlib, Copyright (C) 2017 Davis E. King. See LICENSE.
 #include "engine.h"
+#include "camera_identity.hpp"
 #include <dlib/dnn.h>
 #include <dlib/image_processing/frontal_face_detector.h>
 #include <dlib/image_processing/shape_predictor.h>
@@ -58,43 +59,51 @@ struct Engine {
 };
 
 void prepare(const cv::Mat& input, double max_height, double dark_threshold,
-             cv::Mat& frame, cv::Mat& gray, nf_result& result) {
-    if (input.empty() || input.type() != CV_8UC3 || input.cols > 4096 || input.rows > 4096
+             cv::Mat& gray, nf_result& result) {
+    if (input.empty() || (input.type() != CV_8UC3 && input.type() != CV_8UC1) || input.cols > 4096 || input.rows > 4096
         || !std::isfinite(max_height) || max_height < 32 || max_height > 2048
         || !std::isfinite(dark_threshold) || dark_threshold < 0 || dark_threshold > 100)
         throw std::runtime_error("invalid frame or preprocessing settings");
     std::memset(&result, 0, sizeof(result));
-    frame = input;
-    cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
+    cv::Mat source = input;
+    if (input.channels() == 3) cv::cvtColor(input, source, cv::COLOR_BGR2GRAY);
     auto clahe = cv::createCLAHE(2.0, cv::Size(8, 8));
-    clahe->apply(gray, gray);
-    const int channels[] = {0}, bins[] = {8};
-    const float range[] = {0, 256};
-    const float* ranges[] = {range};
-    cv::Mat histogram;
-    cv::calcHist(&gray, 1, channels, cv::Mat(), histogram, 1, bins, ranges);
-    // numpy sums the eight float32 histogram bins; all counts here are exact.
-    float total = 0;
-    for (int i = 0; i < 8; ++i) total += histogram.at<float>(i);
-    // Preserve NumPy float32 division and multiplication before conversion.
-    result.darkness = total == 0 ? 100.0 : static_cast<double>(histogram.at<float>(0) / total * 100.0f);
+    clahe->apply(source, gray);
+    // The first eight-bin histogram bucket contains intensities 0..31.
+    // Counts are exact in float at the supported 4096 x 4096 maximum.
+    uint32_t dark_pixels = 0;
+    for (int y = 0; y < gray.rows; ++y) {
+        const auto *row = gray.ptr<uint8_t>(y);
+        for (int x = 0; x < gray.cols; ++x) dark_pixels += row[x] < 32;
+    }
+    result.darkness = static_cast<float>(dark_pixels) / static_cast<float>(gray.total()) * 100.0f;
     result.width = input.cols; result.height = input.rows;
-    if (total == 0 || result.darkness == 100.0) { result.flags = NF_BLACK_FRAME; return; }
+    if (result.darkness == 100.0) { result.flags = NF_BLACK_FRAME; return; }
     if (result.darkness > dark_threshold) { result.flags = NF_DARK_FRAME; return; }
     const double scale = max_height / input.rows;
     if (scale != 1.0) {
         if (input.cols * scale > 8192 || input.cols * scale * max_height > 16777216)
             throw std::runtime_error("scaled frame exceeds resource bounds");
-        cv::resize(input, frame, cv::Size(), scale, scale, cv::INTER_AREA);
         cv::resize(gray, gray, cv::Size(), scale, scale, cv::INTER_AREA);
-    } else { frame = input; }
-    result.width = frame.cols; result.height = frame.rows;
+    }
+    result.width = gray.cols; result.height = gray.rows;
+}
+
+// Keep the original three-channel INTER_AREA interpolation for exact descriptor
+// parity. A rejected/empty IR frame never needs the RGB representation.
+cv::Mat descriptor_image(const cv::Mat& input, double max_height, const nf_result& result) {
+    cv::Mat frame = input;
+    if (input.channels() == 1) cv::cvtColor(input, frame, cv::COLOR_GRAY2BGR);
+    const double scale = max_height / input.rows;
+    if (!result.flags && scale != 1.0)
+        cv::resize(frame, frame, cv::Size(), scale, scale, cv::INTER_AREA);
+    return frame;
 }
 
 void process(Engine& engine, const cv::Mat& input, double max_height,
              double dark_threshold, nf_result& result) {
-    cv::Mat frame, gray;
-    prepare(input, max_height, dark_threshold, frame, gray, result);
+    cv::Mat gray;
+    prepare(input, max_height, dark_threshold, gray, result);
     if (result.flags) return;
     // Exact grayscale upscale branch from dlib's Python detector wrapper.
     pyramid_down<2> pyramid;
@@ -105,6 +114,14 @@ void process(Engine& engine, const cv::Mat& input, double max_height,
     engine.detector(upsampled, detections, 0.0);
     if (detections.size() > NF_MAX_FACES)
         throw std::runtime_error("face count exceeds resource bound");
+    if (detections.empty()) return;
+    if (input.channels() == 1 && detections.size() != 1) {
+        // Live IR capture cannot authenticate or enroll an ambiguous subject.
+        result.flags |= NF_AMBIGUOUS_FRAME;
+        result.face_count = static_cast<uint32_t>(detections.size());
+        return;
+    }
+    const cv::Mat frame = descriptor_image(input, max_height, result);
     cv_image<rgb_pixel> rgb_view(frame);
     // Intentionally interpret BGR storage as RGB like current Howdy/dlib Python.
     // GREY IR frames have identical channels. Reordering would change RGB-camera
@@ -145,15 +162,16 @@ struct Camera {
     bool streaming = false;
     uint32_t width = 0, height = 0, stride = 0;
     std::vector<Mapping> buffers;
-    cv::Mat bgr;
+    bool warmup_pending = true;
     ~Camera() {
         if (streaming) { auto type = V4L2_BUF_TYPE_VIDEO_CAPTURE; control(fd, VIDIOC_STREAMOFF, &type); }
         for (const auto& b : buffers) if (b.data != MAP_FAILED) munmap(b.data, b.size);
         if (fd >= 0) close(fd);
     }
-    void initialize(const char *path, int requested_width, int requested_height, int fps) {
+    void initialize(const char *path, int requested_width, int requested_height, int fps, const char *binding) {
         fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) throw std::runtime_error("cannot open capture device");
+        if (binding) facelock::verify_camera_binding(fd, binding);
         v4l2_capability capability{};
         if (control(fd, VIDIOC_QUERYCAP, &capability) < 0) throw std::runtime_error("cannot query capture capabilities");
         const auto caps = capability.capabilities & V4L2_CAP_DEVICE_CAPS ? capability.device_caps : capability.capabilities;
@@ -217,23 +235,54 @@ struct Camera {
         auto type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         if (control(fd, VIDIOC_STREAMON, &type) < 0) throw std::runtime_error("cannot start capture");
         streaming = true;
-        read(); // Match Howdy's initial VideoCapture.grab() warmup/discard.
     }
-    void read() {
-        pollfd descriptor{fd, POLLIN, 0};
-        int poll_result;
-        do { poll_result = poll(&descriptor, 1, 1500); } while (poll_result < 0 && errno == EINTR);
-        if (poll_result <= 0 || !(descriptor.revents & POLLIN)) throw std::runtime_error("capture timed out");
-        v4l2_buffer buffer{}; buffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE; buffer.memory = V4L2_MEMORY_MMAP;
-        if (control(fd, VIDIOC_DQBUF, &buffer) < 0 || buffer.index >= buffers.size())
+    bool dequeue(v4l2_buffer& buffer, bool wait) {
+        if (wait) {
+            pollfd descriptor{fd, POLLIN, 0};
+            int poll_result;
+            do { poll_result = poll(&descriptor, 1, 1500); } while (poll_result < 0 && errno == EINTR);
+            if (poll_result <= 0 || !(descriptor.revents & POLLIN)) throw std::runtime_error("capture timed out");
+        }
+        buffer = {};
+        buffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        buffer.memory = V4L2_MEMORY_MMAP;
+        if (control(fd, VIDIOC_DQBUF, &buffer) < 0) {
+            if (!wait && errno == EAGAIN) return false;
             throw std::runtime_error("cannot dequeue capture buffer");
+        }
+        if (buffer.index >= buffers.size()) throw std::runtime_error("invalid capture buffer index");
         if (buffer.flags & V4L2_BUF_FLAG_ERROR || buffer.bytesused < static_cast<uint64_t>(stride) * height || buffer.bytesused > buffers[buffer.index].size) {
             control(fd, VIDIOC_QBUF, &buffer);
             throw std::runtime_error("invalid captured frame");
         }
-        cv::Mat gray(height, width, CV_8UC1, buffers[buffer.index].data, stride);
-        cv::cvtColor(gray, bgr, cv::COLOR_GRAY2BGR);
+        return true;
+    }
+    void release(v4l2_buffer& buffer) {
         if (control(fd, VIDIOC_QBUF, &buffer) < 0) throw std::runtime_error("cannot release capture buffer");
+    }
+    void warmup() {
+        // Discard at least the first exposure (Howdy's initial grab). A delayed
+        // caller can have a full queue from model loading; discard that backlog.
+        v4l2_buffer buffer{};
+        dequeue(buffer, true);
+        release(buffer);
+        for (size_t i = 1; i < buffers.size() && dequeue(buffer, false); ++i)
+            release(buffer);
+        warmup_pending = false;
+    }
+    void recognize(Engine& engine, double max_height, double dark_threshold, nf_result& result) {
+        if (warmup_pending) warmup();
+        v4l2_buffer buffer{};
+        dequeue(buffer, true);
+        // The driver cannot reuse this mapping until release.
+        cv::Mat gray(height, width, CV_8UC1, buffers[buffer.index].data, stride);
+        try {
+            process(engine, gray, max_height, dark_threshold, result);
+        } catch (...) {
+            release(buffer);
+            throw;
+        }
+        release(buffer);
     }
 };
 void set_error(const char *message) { last_error = message; }
@@ -251,15 +300,15 @@ extern "C" void *nf_engine_create(const char *hog, const char *landmarks, const 
     return nullptr;
 }
 extern "C" void nf_engine_destroy(void *engine) { delete static_cast<Engine*>(engine); }
-extern "C" int nf_process_bgr(void *engine, const uint8_t *data, int width, int height,
-                              size_t stride, double max_height, double dark_threshold, nf_result *result) {
+static int process_pixels(void *engine, const uint8_t *data, int width, int height, int channels,
+                          size_t stride, double max_height, double dark_threshold, nf_result *result) {
     last_error.clear();
     if (result) std::memset(result, 0, sizeof(*result));
     try {
         if (!engine || !data || !result || width <= 0 || height <= 0 || width > 4096 || height > 4096
-            || stride < static_cast<size_t>(width) * 3 || stride > 65536)
+            || stride < static_cast<size_t>(width) * channels || stride > 65536)
             throw std::runtime_error("invalid frame arguments");
-        cv::Mat view(height, width, CV_8UC3, const_cast<uint8_t*>(data), stride);
+        cv::Mat view(height, width, CV_8UC(channels), const_cast<uint8_t*>(data), stride);
         process(*static_cast<Engine*>(engine), view, max_height, dark_threshold, *result);
         return 0;
     } catch (const std::exception& e) { set_error(e.what()); }
@@ -267,7 +316,15 @@ extern "C" int nf_process_bgr(void *engine, const uint8_t *data, int width, int 
     if (result) std::memset(result, 0, sizeof(*result));
     return -1;
 }
-extern "C" void *nf_camera_open(const char *device, int width, int height, int fps) {
+extern "C" int nf_process_bgr(void *engine, const uint8_t *data, int width, int height,
+                              size_t stride, double max_height, double dark_threshold, nf_result *result) {
+    return process_pixels(engine, data, width, height, 3, stride, max_height, dark_threshold, result);
+}
+extern "C" int nf_process_grey(void *engine, const uint8_t *data, int width, int height,
+                               size_t stride, double max_height, double dark_threshold, nf_result *result) {
+    return process_pixels(engine, data, width, height, 1, stride, max_height, dark_threshold, result);
+}
+static void *open_camera(const char *device, int width, int height, int fps, const char *binding, bool wait_for_warmup) {
     last_error.clear();
     try {
         if (!device || !*device || (width != -1 && (width <= 0 || width > 4096))
@@ -275,11 +332,18 @@ extern "C" void *nf_camera_open(const char *device, int width, int height, int f
             throw std::runtime_error("invalid capture settings");
         configure_opencv();
         auto camera = std::make_unique<Camera>();
-        camera->initialize(device, width, height, fps);
+        camera->initialize(device, width, height, fps, binding);
+        if (wait_for_warmup) camera->warmup();
         return camera.release();
     } catch (const std::exception& e) { set_error(e.what()); }
       catch (...) { set_error("capture initialization failed"); }
     return nullptr;
+}
+extern "C" void *nf_camera_open(const char *device, int width, int height, int fps) {
+    return open_camera(device, width, height, fps, nullptr, true);
+}
+extern "C" void *nf_camera_start(const char *device, int width, int height, int fps, const char *binding) {
+    return open_camera(device, width, height, fps, binding, false);
 }
 extern "C" void nf_camera_destroy(void *camera) { delete static_cast<Camera*>(camera); }
 extern "C" int nf_camera_process(void *camera, void *engine, double max_height,
@@ -289,8 +353,7 @@ extern "C" int nf_camera_process(void *camera, void *engine, double max_height,
     try {
         if (!camera || !engine || !result) throw std::runtime_error("missing capture or engine");
         auto& capture = *static_cast<Camera*>(camera);
-        capture.read();
-        process(*static_cast<Engine*>(engine), capture.bgr, max_height, dark_threshold, *result);
+        capture.recognize(*static_cast<Engine*>(engine), max_height, dark_threshold, *result);
         return 0;
     } catch (const std::exception& e) { set_error(e.what()); }
       catch (...) { set_error("capture processing failed"); }
@@ -309,8 +372,9 @@ extern "C" int nf_preprocess_bgr(const uint8_t *data, int width, int height, siz
             || width > 4096 || height > 4096 || stride < static_cast<size_t>(width)*3 || stride > 65536)
             throw std::runtime_error("invalid preprocessing arguments");
         configure_opencv();
-        cv::Mat view(height, width, CV_8UC3, const_cast<uint8_t*>(data), stride), frame, gray;
-        prepare(view, max_height, dark_threshold, frame, gray, *result);
+        cv::Mat view(height, width, CV_8UC3, const_cast<uint8_t*>(data), stride), gray;
+        prepare(view, max_height, dark_threshold, gray, *result);
+        const cv::Mat frame = descriptor_image(view, max_height, *result);
         if (gray.total() > gray_capacity || frame.total()*3 > bgr_capacity)
             throw std::runtime_error("preprocessing output buffer too small");
         for (int row = 0; row < gray.rows; ++row)

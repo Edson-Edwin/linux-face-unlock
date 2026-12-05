@@ -14,6 +14,11 @@ import signal
 import subprocess
 import tempfile
 import time
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from camera_binding import read as load_camera_binding, CONFIRM
 
 
 class Face(C.Structure):
@@ -25,13 +30,13 @@ class Frame(C.Structure):
                 ('height', C.c_int32), ('darkness', C.c_double), ('faces', Face * 16)]
 
 
-def capture(bundle, weights, cfg):
+def capture(bundle, weights, cfg, binding):
     lib = C.CDLL(str(bundle / 'libfacefast_native.so'))
     ptr = C.c_void_p
     lib.nf_engine_create.argtypes = [C.c_char_p] * 3
     lib.nf_engine_create.restype = ptr
-    lib.nf_camera_open.argtypes = [C.c_char_p, C.c_int, C.c_int, C.c_int]
-    lib.nf_camera_open.restype = ptr
+    lib.nf_camera_start.argtypes = [C.c_char_p, C.c_int, C.c_int, C.c_int, C.c_char_p]
+    lib.nf_camera_start.restype = ptr
     lib.nf_camera_process.argtypes = [ptr, ptr, C.c_double, C.c_double, C.POINTER(Frame)]
     lib.nf_camera_destroy.argtypes = lib.nf_engine_destroy.argtypes = [ptr]
     if lib.nf_abi_version() != 1 or C.sizeof(Frame) != 17304:
@@ -43,8 +48,9 @@ def capture(bundle, weights, cfg):
         raise SystemExit('Could not load recognition weights.')
     camera = None
     try:
-        camera = lib.nf_camera_open(cfg['device_path'].encode(), cfg.getint('frame_width', -1),
-                                    cfg.getint('frame_height', -1), cfg.getint('device_fps', -1))
+        camera = lib.nf_camera_start(os.fsencode(binding[0]), cfg.getint('frame_width', -1),
+                                     cfg.getint('frame_height', -1), cfg.getint('device_fps', -1),
+                                     binding[1].encode('ascii'))
         if not camera:
             raise SystemExit('Could not open the configured GREY camera.')
         frame = Frame()
@@ -87,13 +93,17 @@ def main():
     cfg.read(meta['config'])
     if cfg.getboolean('core', 'disabled', fallback=False):
         p.error('FaceLock is disabled.')
+    try:
+        binding = load_camera_binding(Path(meta['config']))
+    except (OSError, ValueError) as exc:
+        p.error(f'{CONFIRM} ({exc.__class__.__name__})')
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if C.CDLL(None).prctl(4, 0, 0, 0, 0):
         p.error('Unable to disable process dumping.')
     if input(f'Create a face template for {args.user}? Look at the IR camera and type yes: ') != 'yes':
         raise SystemExit('Cancelled.')
     signal.alarm(25)
-    values = capture(bundle, Path(meta['weights']), cfg['video'])
+    values = capture(bundle, Path(meta['weights']), cfg['video'], binding)
     signal.alarm(0)
     with tempfile.NamedTemporaryFile(dir=dest.parent) as f:
         f.write(json.dumps([{'data': [values]}]).encode())

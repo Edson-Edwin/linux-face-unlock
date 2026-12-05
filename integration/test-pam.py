@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as tmp:
     lid.unlink()
     check(False)
     lid.write_text("state: open\n")
-    for command in ("exit 11", "kill -TERM $$"):
+    for command in ("exit 11", "exit 16", "kill -TERM $$"):
         worker.write_text(f"#!/bin/sh\n{command}\n")
         check(False)
     worker.unlink()

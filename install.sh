@@ -40,6 +40,7 @@ files = {
     lib / "recognize": ("dist/recognize", 0o755),
     lib / "frontal_face_detector.dat": ("dist/frontal_face_detector.dat", 0o644),
     lib / "paths.json": ("dist/paths.json", 0o644),
+    lib / "camera_binding.py": ("enrollment/camera_binding.py", 0o644),
     lib / "setup.py": ("enrollment/setup.py", 0o755),
     lib / "enroll.py": ("enrollment/enroll.py", 0o755),
     lib / "libfacefast_native.so": ("dist/libfacefast_native.so", 0o644),
