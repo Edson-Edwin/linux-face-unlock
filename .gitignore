@@ -1,6 +1,7 @@
 /dist/
 /native/build/
 /controller/target/
+/tools/fetch-weights/target/
 /controller/validation.json
 /controller/numpy-policy-validation.json
 /parity-*.json

@@ -27,6 +27,18 @@ The reference test used Fedora 44 on x86-64, an infrared camera, dlib 20.0.1 and
 
 These figures apply to the original measured integration. This repository packages its recognition engine for other installations. Camera startup, library builds and lighting affect results, and the public PAM adapter has separate tests. [Reference measurements](benchmarks/reference.json)
 
+### Setup performance: verifying cached models
+
+During setup, `facelock-fetch-weights` checks both model files against their expected SHA-256 hashes. The Rust utility reads them in 64 KiB chunks. The streaming Python prototype provides a comparison for the effect of chunked reads alone.
+
+| Metric per verification | Previous Python | Streaming Python prototype | Released Rust implementation | Reduction vs. previous Python |
+|---|---:|---:|---:|---:|
+| Elapsed time | 69.26 ms | 60.21 ms | 20.97 ms | 70% |
+| CPU time | 67.38 ms | 59.44 ms | 20.28 ms | 70% |
+| Peak resident memory | 41.37 MiB | 20.03 MiB | 2.12 MiB | 95% |
+
+Each column reports the median of 24 fresh processes on Fedora 44 x86-64, with warm filesystem caches and the same 31,616,555 bytes of model data. The previous Python version is from `6984bf2`. These figures cover local verification. Download time and face recognition are separate workloads.
+
 ## Install on Linux
 
 Run this command in a terminal on **x86-64 Fedora 44, Ubuntu 24.04 or 26.04, Debian 13, or Arch Linux**. The release installer selects the native package, verifies its SHA-256 digest and asks your package manager to install it and its runtime dependencies.
@@ -62,15 +74,15 @@ The first command fetches the two public dlib models and verifies their checksum
 For other architectures or a custom Howdy integration, clone with submodules and use the source installer. You need Git, a C++17 compiler, CMake 3.20+, OpenCV 4 development files, Rust/Cargo with edition 2024 support, Python 3, V4L2 utilities and ACL tools. On Fedora:
 
 ```sh
-sudo dnf install git gcc gcc-c++ cmake rust cargo opencv-devel kernel-headers v4l-utils acl pam-devel
+sudo dnf install git gcc gcc-c++ cmake rust cargo opencv-devel kernel-headers v4l-utils acl pam-devel bzip2
 git clone --recurse-submodules https://github.com/Edson-Edwin/linux-face-unlock.git
 cd linux-face-unlock
 ./build.sh
-python3 tools/fetch-weights.py
+./dist/facelock-fetch-weights --output-dir dist/weights
 sudo ./install.sh
 ```
 
-Use `dist/weights` for source-built setup. Select `./install.sh --pam` if you want the separate PAM service. Use `sudo ./uninstall.sh` to remove a source installation before switching to a native package. You can set `FACELOCK_CPU=generic` for a generic CPU build.
+The weight fetcher requires curl and bzip2. Use `dist/weights` for source-built setup. Select `./install.sh --pam` if you want the separate PAM service. Use `sudo ./uninstall.sh` to remove a source installation before switching to a native package. You can set `FACELOCK_CPU=generic` for a generic CPU build.
 
 ## Already use Howdy?
 

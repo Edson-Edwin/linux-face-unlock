@@ -7,7 +7,7 @@ cd -- "$(dirname -- "$0")/.."
 root=$PWD
 distro=${1:?Usage: build-package.sh DISTRO VERSION}
 series=${2:?Usage: build-package.sh DISTRO VERSION}
-version=${FACELOCK_VERSION:-0.1.0}
+version=${FACELOCK_VERSION:-0.1.1}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $(uname -m) == x86_64 ]] ||
   { echo 'Expected a numeric x.y.z version and an x86-64 build host.' >&2; exit 2; }
 
@@ -37,9 +37,8 @@ install -m 0755 dist/recognize "$bundle/"
 install -m 0644 dist/frontal_face_detector.dat dist/paths.json dist/libfacefast_native.so "$bundle/"
 install -m 0755 enrollment/{setup,enroll}.py "$bundle/"
 sed 's|/usr/local/libexec/facelock|/usr/lib/facelock|g' cli/facelock > "$stage/usr/bin/facelock"
-sed "s|Path(__file__).resolve().parents\[1\] / 'dist' / 'weights'|Path.cwd() / 'weights'|" tools/fetch-weights.py > "$stage/usr/bin/facelock-fetch-weights"
-chmod 0755 "$stage/usr/bin"/facelock*
-grep -Fq "Path.cwd() / 'weights'" "$stage/usr/bin/facelock-fetch-weights"
+chmod 0755 "$stage/usr/bin/facelock"
+install -m 0755 dist/facelock-fetch-weights "$stage/usr/bin/"
 cc -O2 -Wall -Wextra -fPIC -shared -DRECOGNIZER='"/usr/lib/facelock/recognize"' \
     integration/pam_facelock.c -lpam -o "$bundle/pam_facelock.so"
 sed -e 's|/usr/local/libexec/facelock|/usr/lib/facelock|' -e "s/password-auth/$policy/" \
@@ -64,7 +63,7 @@ Package: facelock
 Architecture: amd64
 Description: On-demand infrared face recognition for local Linux screen lockers
 CONTROL
-    shlibs=$(cd "$work" && dpkg-shlibdeps -O "$bundle/recognize" \
+    shlibs=$(cd "$work" && dpkg-shlibdeps -O "$stage/usr/bin/facelock-fetch-weights" "$bundle/recognize" \
         "$bundle/libfacefast_native.so" "$bundle/pam_facelock.so")
     deps=${shlibs#shlibs:Depends=}
     [[ -n $deps && $deps != "$shlibs" ]]
@@ -75,7 +74,7 @@ Architecture: amd64
 Section: utils
 Priority: optional
 Maintainer: FaceLock maintainers <226702932+Edson-Edwin@users.noreply.github.com>
-Depends: $deps, python3, sudo, acl, ca-certificates, v4l-utils, libpam-runtime
+Depends: $deps, curl, bzip2, python3, sudo, acl, ca-certificates, v4l-utils, libpam-runtime
 Homepage: https://github.com/Edson-Edwin/linux-face-unlock
 Description: On-demand infrared face recognition for local Linux screen lockers
  Includes standalone enrollment and an isolated Linux-PAM service.
@@ -95,7 +94,7 @@ License: BSL-1.0
 URL: https://github.com/Edson-Edwin/linux-face-unlock
 Source0: files.tar.gz
 BuildArch: x86_64
-Requires: python3, sudo, acl, ca-certificates, v4l-utils, pam, authselect
+Requires: /usr/bin/curl, bzip2, python3, sudo, acl, ca-certificates, v4l-utils, pam, authselect
 %global debug_package %{nil}
 
 %description
@@ -150,7 +149,7 @@ arch = x86_64
 license = BSL-1.0
 license = Apache-2.0
 INFO
-    for dep in python sudo acl ca-certificates v4l-utils pam pambase glibc libgcc libstdc++ zlib; do
+    for dep in curl bzip2 python sudo acl ca-certificates v4l-utils pam pambase glibc libgcc libstdc++ zlib; do
         echo "depend = $dep" >> "$stage/.PKGINFO"
     done
     (cd "$stage" && bsdtar --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,sha256' \

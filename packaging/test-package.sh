@@ -70,6 +70,11 @@ done < "$tmp/list" > "$tmp/files"
 grep -Fxq /usr/bin/facelock "$tmp/files" || fail "CLI has no package ownership"
 grep -Fxq "$service" "$tmp/files" || fail "PAM service has no package ownership"
 [[ $(command -v facelock) -ef /usr/bin/facelock ]] || fail "CLI path mismatch"
+grep -Fxq /usr/bin/facelock-fetch-weights "$tmp/files" || fail "weight fetcher has no package ownership"
+for tool in /usr/bin/curl /usr/bin/bzip2; do
+    [[ -x $tool ]] || fail "weight fetcher dependency missing: $tool"
+done
+facelock-fetch-weights --help >/dev/null
 facelock --help >/dev/null
 facelock setup --help >/dev/null
 status=0

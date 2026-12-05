@@ -8,5 +8,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --locked --manifest-path controller/Cargo.toml --lib
+      - run: cargo test --locked --manifest-path tools/fetch-weights/Cargo.toml
       - run: python3 tests/test_enrollment.py
       - run: python3 cli/facelock --help

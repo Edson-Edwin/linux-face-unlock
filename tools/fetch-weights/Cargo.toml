@@ -1,0 +1,12 @@
+[package]
+name = "facelock-fetch-weights"
+version = "0.1.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+sha2 = "0.10.9"
+tempfile = "3.27"
+
+[profile.release]
+strip = true

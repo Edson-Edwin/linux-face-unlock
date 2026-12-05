@@ -36,7 +36,9 @@ unset FACE_NATIVE_DIR FACE_HOG_PATH
 
 ./native/build.sh
 cargo build --manifest-path controller/Cargo.toml --locked --release --features native -j1
+cargo build --manifest-path tools/fetch-weights/Cargo.toml --locked --release -j1
 mkdir -p dist
+install -m755 tools/fetch-weights/target/release/facelock-fetch-weights dist/
 install -m755 controller/target/release/howdy-native dist/recognize
 native/build/export_hog dist/frontal_face_detector.dat
 install -m755 native/build/libfacefast_native.so dist/libfacefast_native.so
