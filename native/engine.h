@@ -35,6 +35,11 @@ int nf_process_bgr(void *engine, const uint8_t *data, int width, int height,
 int nf_process_grey(void *engine, const uint8_t *data, int width, int height,
                     size_t stride, double max_height, double dark_threshold,
                     nf_result *result);
+// Replay a GREY camera sequence. Initialize retry_in to 1 per stream and
+// pass it back unchanged on each frame. Null selects single-frame parity.
+int nf_process_grey_stream(void *engine, const uint8_t *data, int width, int height,
+                           size_t stride, double max_height, double dark_threshold,
+                           nf_result *result, uint32_t *retry_in);
 // Parity-only seam; same preprocessing called by nf_process_bgr. Output arrays
 // are caller-owned. No persistent copy is retained; capacities are in bytes.
 int nf_preprocess_bgr(const uint8_t *data, int width, int height, size_t stride,

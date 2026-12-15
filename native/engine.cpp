@@ -102,10 +102,13 @@ cv::Mat descriptor_image(const cv::Mat& input, double max_height, const nf_resul
 }
 
 void process(Engine& engine, const cv::Mat& input, double max_height,
-             double dark_threshold, nf_result& result) {
+             double dark_threshold, nf_result& result, uint32_t *retry_in = nullptr) {
     cv::Mat gray;
     prepare(input, max_height, dark_threshold, gray, result);
-    if (result.flags) return;
+    if (result.flags) {
+        if (retry_in) *retry_in = 1;
+        return;
+    }
     // Exact grayscale upscale branch from dlib's Python detector wrapper.
     pyramid_down<2> pyramid;
     array2d<unsigned char> upsampled;
@@ -113,6 +116,16 @@ void process(Engine& engine, const cv::Mat& input, double max_height,
     pyramid_up(gray_view, upsampled, pyramid);
     std::vector<rect_detection> detections;
     engine.detector(upsampled, detections, 0.0);
+    // Try a different HOG grid only on an empty primary detection. First
+    // retry on frame two, then every fifth miss. Keep checking each frame
+    // while this scale alone sees one face, so motion checks need no gaps.
+    const bool original_scale = retry_in && detections.empty() && *retry_in == 0;
+    if (original_scale) {
+        engine.detector(gray_view, detections, 0.0);
+        *retry_in = detections.empty() ? 4 : (detections.size() == 1 ? 0 : 1);
+    } else if (retry_in) {
+        *retry_in = detections.empty() ? *retry_in - 1 : 1;
+    }
     if (detections.size() > NF_MAX_FACES)
         throw std::runtime_error("face count exceeds resource bound");
     if (detections.empty()) return;
@@ -128,7 +141,8 @@ void process(Engine& engine, const cv::Mat& input, double max_height,
     // GREY IR frames have identical channels. Reordering would change RGB-camera
     // enrolment behaviour, so do not silently correct it here.
     for (size_t i = 0; i < detections.size(); ++i) {
-        const dlib::rectangle box = pyramid.rect_down(detections[i].rect, 1);
+        dlib::rectangle box = detections[i].rect;
+        if (!original_scale) box = pyramid.rect_down(box, 1);
         const auto shape = engine.predictor(rgb_view, box);
         if (shape.num_parts() != 5) throw std::runtime_error("unexpected landmark model");
         dlib::array<matrix<rgb_pixel>> chips;
@@ -169,6 +183,7 @@ struct Camera {
     uint32_t width = 0, height = 0, stride = 0;
     std::vector<Mapping> buffers;
     bool warmup_pending = true;
+    uint32_t retry_in = 1;
     ~Camera() {
         if (streaming) { auto type = V4L2_BUF_TYPE_VIDEO_CAPTURE; control(fd, VIDIOC_STREAMOFF, &type); }
         for (const auto& b : buffers) if (b.data != MAP_FAILED) munmap(b.data, b.size);
@@ -297,7 +312,7 @@ struct Camera {
         // The driver cannot reuse this mapping until release.
         cv::Mat gray(height, width, CV_8UC1, buffers[buffer.index].data, stride);
         try {
-            process(engine, gray, max_height, dark_threshold, result);
+            process(engine, gray, max_height, dark_threshold, result, &retry_in);
         } catch (...) {
             release(buffer);
             throw;
@@ -321,7 +336,8 @@ extern "C" void *nf_engine_create(const char *hog, const char *landmarks, const 
 }
 extern "C" void nf_engine_destroy(void *engine) { delete static_cast<Engine*>(engine); }
 static int process_pixels(void *engine, const uint8_t *data, int width, int height, int channels,
-                          size_t stride, double max_height, double dark_threshold, nf_result *result) {
+                          size_t stride, double max_height, double dark_threshold, nf_result *result,
+                          uint32_t *retry_in = nullptr) {
     last_error.clear();
     if (result) std::memset(result, 0, sizeof(*result));
     try {
@@ -329,7 +345,7 @@ static int process_pixels(void *engine, const uint8_t *data, int width, int heig
             || stride < static_cast<size_t>(width) * channels || stride > 65536)
             throw std::runtime_error("invalid frame arguments");
         cv::Mat view(height, width, CV_8UC(channels), const_cast<uint8_t*>(data), stride);
-        process(*static_cast<Engine*>(engine), view, max_height, dark_threshold, *result);
+        process(*static_cast<Engine*>(engine), view, max_height, dark_threshold, *result, retry_in);
         return 0;
     } catch (const std::exception& e) { set_error(e.what()); }
       catch (...) { set_error("frame processing failed"); }
@@ -343,6 +359,11 @@ extern "C" int nf_process_bgr(void *engine, const uint8_t *data, int width, int 
 extern "C" int nf_process_grey(void *engine, const uint8_t *data, int width, int height,
                                size_t stride, double max_height, double dark_threshold, nf_result *result) {
     return process_pixels(engine, data, width, height, 1, stride, max_height, dark_threshold, result);
+}
+extern "C" int nf_process_grey_stream(void *engine, const uint8_t *data, int width, int height,
+                                      size_t stride, double max_height, double dark_threshold,
+                                      nf_result *result, uint32_t *retry_in) {
+    return process_pixels(engine, data, width, height, 1, stride, max_height, dark_threshold, result, retry_in);
 }
 static void *open_camera(const char *device, int width, int height, int fps, const char *binding, bool wait_for_warmup) {
     last_error.clear();
